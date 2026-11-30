@@ -1,9 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { DivisionPolicyManager, formatWorkerPolicyDirective, type DivisionPolicyOptions,
+  type DivisionPolicyUpdate } from '../policy/division-policy.js';
 import type {
   ApprovalDecision,
   ApprovalRecord,
+  AutoApproveScope,
+  AutoApproveState,
   ClientOrigin,
+  CollabMode,
+  CollabModeState,
   CodexStructuredReport,
+  DivisionPolicy,
   HubConfig,
   IFileSandbox,
   ITaskStore,
@@ -13,15 +20,17 @@ import type {
   TaskMode,
   TaskRecord,
   TaskStatus,
+  WorkerKind,
 } from '../types.js';
 import {
-  CodexAdapter,
   tryParseStructuredReport,
   type NormalizedApprovalRequest,
   type NormalizedCodexEvent,
 } from '../codex/codex-adapter.js';
+import type { IWorkerAdapter } from '../worker/worker-adapter.js';
 
 export interface SubmitTaskInput {
+  worker?: WorkerKind;
   origin: ClientOrigin;
   projectId: string;
   mode: TaskMode;
@@ -107,10 +116,31 @@ export interface TaskDetailResult {
 export interface HealthSummary {
   ok: boolean;
   codexRunning: boolean;
+  dshRunning: boolean;
   transport: string;
   wsUrl: string | null;
   pendingApprovalsCount: number;
   runningTasksCount: number;
+  autoApprove: AutoApproveState;
+  collabMode: CollabModeState;
+  divisionPolicy: Pick<DivisionPolicy, 'presetId' | 'name' | 'workersExecuteOnlyNoNextPlan' | 'taskRoles'>;
+  workers: {
+    codex: { enabled: boolean; running: boolean; transport: string };
+    dsh: { enabled: boolean; running: boolean; transport: string };
+  };
+}
+
+export interface SetAutoApproveInput {
+  enabled: boolean;
+  confirmed?: boolean;
+  scope?: AutoApproveScope;
+  approvePending?: boolean;
+  actor: string;
+}
+
+export interface SetAutoApproveResult {
+  state: AutoApproveState;
+  approvedPendingCount: number;
 }
 
 export type TaskStreamMessage =
@@ -405,12 +435,13 @@ export function compactEventsForWait(events: TaskEventRecord[], maxItems = 15): 
   }));
 }
 
-function formatResumeCommand(threadId: string | null): string | null {
-  return threadId ? `codex resume ${threadId}` : null;
+function formatResumeCommand(threadId: string | null, worker: WorkerKind = 'codex'): string | null {
+  if (!threadId) return null;
+  return worker === 'dsh' ? `dsh tui --resume ${threadId}` : `codex resume ${threadId}`;
 }
 
-function hashPrompt(mode: TaskMode, prompt: string): string {
-  return createHash('sha256').update(`${mode}\n${prompt.trim()}`).digest('hex');
+function hashPrompt(worker: WorkerKind, mode: TaskMode, prompt: string): string {
+  return createHash('sha256').update(`${worker}\n${mode}\n${prompt.trim()}`).digest('hex');
 }
 
 function extractTextFromTurnItems(turn: Record<string, unknown>): string | null {
@@ -442,49 +473,277 @@ export class TaskManager {
   private readonly commandTruncated = new Set<string>();
   private readonly agentTextBuffers = new Map<string, string>();
   private readonly unsubs: Array<() => void> = [];
-  private startingPromise: Promise<void> | null = null;
+  private readonly adapters = new Map<WorkerKind, IWorkerAdapter>();
+  private readonly startingPromises = new Map<WorkerKind, Promise<void>>();
+  private readonly stoppingWorkers = new Set<WorkerKind>();
+  private collabModeState: CollabModeState;
+  private readonly policies: DivisionPolicyManager;
+  private autoApproveState: AutoApproveState = {
+    enabled: false,
+    scope: 'all',
+    enabledAt: null,
+    enabledBy: null,
+  };
   private shutDown = false;
 
   constructor(
     private readonly store: ITaskStore,
     private readonly sandbox: IFileSandbox,
-    private readonly adapter: CodexAdapter,
-    private readonly config: HubConfig
+    private readonly adapter: IWorkerAdapter,
+    private readonly config: HubConfig,
+    extraAdapters: Partial<Record<WorkerKind, IWorkerAdapter>> = {},
+    divisionPolicyOptions?: DivisionPolicyOptions
   ) {
+    this.policies = new DivisionPolicyManager(divisionPolicyOptions);
+    this.registerAdapter(this.adapter);
+    for (const extra of Object.values(extraAdapters)) {
+      if (extra) this.registerAdapter(extra);
+    }
+    const mode = this.hasWorker('dsh') ? (config.remote.enabled ? 'remote_hybrid' : 'dual') : 'codex_only';
+    this.collabModeState = this.makeCollabModeState(mode, 'system');
+  }
+
+  private registerAdapter(workerAdapter: IWorkerAdapter): void {
+    const workerKind = workerAdapter.workerKind;
+    this.adapters.set(workerKind, workerAdapter);
     this.unsubs.push(
-      this.adapter.onEvent((event) => this.handleCodexEvent(event)),
-      this.adapter.onApprovalRequest((req) => this.handleApprovalRequest(req)),
-      this.adapter.onExit((info) => this.handleAdapterExit(info))
+      workerAdapter.onEvent((event) => this.handleCodexEvent(event)),
+      workerAdapter.onApprovalRequest((req) => this.handleApprovalRequest(workerKind, req)),
+      workerAdapter.onExit((info) => this.handleAdapterExit(workerKind, info))
     );
   }
 
-  async ensureStarted(): Promise<void> {
+  hasWorker(worker: WorkerKind): boolean {
+    return this.adapters.has(worker);
+  }
+
+  private makeCollabModeState(mode: CollabMode, actor: string): CollabModeState {
+    return {
+      mode,
+      defaultWorker: mode === 'dsh_only' ? 'dsh' : 'codex',
+      codexAllowed: mode !== 'dsh_only',
+      dshAllowed: mode === 'dual' || mode === 'dsh_only' || (mode === 'remote_hybrid' && this.hasWorker('dsh')),
+      remoteEnabled: this.config.remote.enabled,
+      updatedAt: Date.now(),
+      updatedBy: actor,
+    };
+  }
+
+  getCollabModeState(): CollabModeState {
+    return { ...this.collabModeState };
+  }
+
+  getDivisionPolicy() { return this.policies.getPolicy(); }
+  listDivisionPresets() { return this.policies.listPresets(); }
+  getSyncedAgentsFiles() { return this.policies.getSyncedFiles(); }
+
+  setDivisionPolicy(update: DivisionPolicyUpdate, actor: string) {
+    const result = this.policies.setPolicy(update, actor);
+    this.store.appendAuditLog({ origin: 'system', actor, action: 'division_policy_updated',
+      detail: { presetId: result.policy.presetId, syncedAgentsFiles: result.syncedAgentsFiles } });
+    return result;
+  }
+
+  private policyForMode(worker: WorkerKind, mode: TaskMode): DivisionPolicy {
+    const policy = this.getDivisionPolicy();
+    if (!policy.workers[worker].allowedModes.includes(mode)) {
+      throw new Error(`Worker "${worker}" cannot use mode "${mode}" under division policy "${policy.name}"`);
+    }
+    return policy;
+  }
+
+  setCollabMode(mode: CollabMode, actor: string): CollabModeState {
+    if (!['codex_only', 'dsh_only', 'dual', 'remote_hybrid'].includes(mode)) {
+      throw new Error('Invalid collaboration mode');
+    }
+    if ((mode === 'dual' || mode === 'dsh_only') && !this.hasWorker('dsh')) {
+      throw new Error('DSH worker is not enabled on this Hub');
+    }
+    this.store.appendAuditLog({
+      origin: 'system', actor, action: 'collab_mode_changed',
+      detail: { previousMode: this.collabModeState.mode, mode },
+    });
+    this.collabModeState = this.makeCollabModeState(mode, actor);
+    return this.getCollabModeState();
+  }
+
+  hasActiveTasks(filter: Pick<ListTasksFilter, 'worker' | 'projectId'>): boolean {
+    return (['QUEUED', 'RUNNING', 'WAITING_APPROVAL'] as const).some(
+      status => this.store.listTasks({ ...filter, status, limit: 1 }).length > 0
+    );
+  }
+
+  private assertWorkerNotStopping(worker: WorkerKind): void {
+    if (this.stoppingWorkers.has(worker)) throw new Error(`Worker "${worker}" is stopping`);
+  }
+
+  async startWorker(worker: WorkerKind, actor = 'desktop-ui') {
+    await this.ensureStarted(worker);
+    const adapter = this.getAdapter(worker);
+    this.store.appendAuditLog({ origin: 'system', actor, action: 'worker_started', detail: { worker } });
+    return { worker, running: adapter.isRunning(), transport: adapter.getTransportInfo().transport };
+  }
+
+  async stopWorker(worker: WorkerKind, actor = 'desktop-ui') {
+    const adapter = this.getAdapter(worker);
+    this.assertWorkerNotStopping(worker);
+    if (this.hasActiveTasks({ worker })) throw new Error(`Worker "${worker}" has active tasks`);
+    this.stoppingWorkers.add(worker);
+    try {
+      await this.startingPromises.get(worker);
+      await adapter.stop();
+      this.store.appendAuditLog({ origin: 'system', actor, action: 'worker_stopped', detail: { worker } });
+      return { worker, running: false, transport: adapter.getTransportInfo().transport };
+    } finally {
+      this.stoppingWorkers.delete(worker);
+    }
+  }
+
+  async restartWorker(worker: WorkerKind, actor = 'desktop-ui') {
+    await this.stopWorker(worker, actor);
+    return this.startWorker(worker, actor);
+  }
+
+  private getAdapter(worker: WorkerKind = 'codex'): IWorkerAdapter {
+    const found = this.adapters.get(worker);
+    if (!found) {
+      throw new Error(`Worker "${worker}" is not enabled on this Hub`);
+    }
+    return found;
+  }
+
+  private formatTaskResumeCommand(task: Pick<TaskRecord, 'worker' | 'threadId'>): string | null {
+    const worker = task.worker ?? 'codex';
+    const workerAdapter = this.adapters.get(worker);
+    return workerAdapter
+      ? workerAdapter.formatResumeCommand(task.threadId)
+      : formatResumeCommand(task.threadId, worker);
+  }
+
+  async ensureStarted(worker: WorkerKind = 'codex'): Promise<void> {
     if (this.shutDown) throw new Error('TaskManager is shut down');
-    if (this.adapter.isRunning()) return;
-    if (!this.startingPromise) {
-      this.startingPromise = this.adapter
+    this.assertWorkerNotStopping(worker);
+    const target = this.getAdapter(worker);
+    if (target.isRunning()) return;
+    let promise = this.startingPromises.get(worker);
+    if (!promise) {
+      promise = target
         .start()
         .then(() => undefined)
         .finally(() => {
-          this.startingPromise = null;
+          if (this.startingPromises.get(worker) === promise) {
+            this.startingPromises.delete(worker);
+          }
         });
+      this.startingPromises.set(worker, promise);
     }
-    await this.startingPromise;
+    await promise;
+  }
+
+  getAutoApproveState(): AutoApproveState {
+    return { ...this.autoApproveState };
+  }
+
+  private matchesAutoApproveScope(worker: WorkerKind): boolean {
+    if (!this.autoApproveState.enabled) return false;
+    return this.autoApproveState.scope === 'all' || this.autoApproveState.scope === worker;
+  }
+
+  setAutoApprove(input: SetAutoApproveInput): SetAutoApproveResult {
+    const scope: AutoApproveScope = input.scope ?? this.autoApproveState.scope;
+    if (scope !== 'all' && scope !== 'codex' && scope !== 'dsh') {
+      throw new Error(`Invalid auto-approve scope: ${String(scope)}`);
+    }
+
+    if (input.enabled) {
+      if (input.confirmed !== true) {
+        throw new Error('Explicit secondary confirmation (confirmed: true) is required to enable auto-approval');
+      }
+      this.autoApproveState = {
+        enabled: true,
+        scope,
+        enabledAt: Date.now(),
+        enabledBy: input.actor,
+      };
+      this.store.appendAuditLog({
+        origin: 'system',
+        actor: input.actor,
+        action: 'auto_approve_enabled',
+        detail: { scope, approvePending: Boolean(input.approvePending) },
+      });
+
+      let approvedPendingCount = 0;
+      if (input.approvePending) {
+        const pending = this.store.listPendingApprovals();
+        for (const approval of pending) {
+          const task = this.store.getTask(approval.taskId);
+          const worker: WorkerKind = task?.worker ?? 'codex';
+          if (!task || !this.matchesAutoApproveScope(worker)) continue;
+          const workerAdapter = this.adapters.get(worker) ?? this.adapter;
+          if (workerAdapter.canAutoApproveSingleUse && !workerAdapter.canAutoApproveSingleUse(approval)) {
+            this.emitEvent(task.id, 'warning', {
+              message: `Skipped auto-approval for "${approval.summary}": worker did not offer a single-use allow_once option; leaving in WAITING_APPROVAL.`,
+            });
+            continue;
+          }
+          try {
+            this.decideApproval(approval.id, 'accept', 'auto-approve');
+            approvedPendingCount++;
+          } catch {
+            // Skip if resolved concurrently
+          }
+        }
+      }
+      return { state: this.getAutoApproveState(), approvedPendingCount };
+    }
+
+    this.autoApproveState = {
+      enabled: false,
+      scope,
+      enabledAt: null,
+      enabledBy: null,
+    };
+    this.store.appendAuditLog({
+      origin: 'system',
+      actor: input.actor,
+      action: 'auto_approve_disabled',
+      detail: { scope },
+    });
+    return { state: this.getAutoApproveState(), approvedPendingCount: 0 };
   }
 
   getHealthSummary(): HealthSummary {
-    const transportInfo = this.adapter.getTransportInfo();
+    const { presetId, name, workersExecuteOnlyNoNextPlan, taskRoles } = this.getDivisionPolicy();
+    const codexAdapter = this.adapters.get('codex') ?? this.adapter;
+    const dshAdapter = this.adapters.get('dsh');
+    const transportInfo = codexAdapter.getTransportInfo();
     const pendingApprovalsCount = this.store.listPendingApprovals().length;
     const runningTasksCount =
       this.store.listTasks({ status: 'RUNNING', limit: 200 }).length +
       this.store.listTasks({ status: 'WAITING_APPROVAL', limit: 200 }).length;
     return {
       ok: !this.shutDown,
-      codexRunning: this.adapter.isRunning(),
+      codexRunning: codexAdapter.isRunning(),
+      dshRunning: dshAdapter ? dshAdapter.isRunning() : false,
       transport: transportInfo.transport,
       wsUrl: transportInfo.wsUrl,
       pendingApprovalsCount,
       runningTasksCount,
+      autoApprove: this.getAutoApproveState(),
+      collabMode: this.getCollabModeState(),
+      divisionPolicy: { presetId, name, workersExecuteOnlyNoNextPlan, taskRoles },
+      workers: {
+        codex: {
+          enabled: this.adapters.has('codex'),
+          running: codexAdapter.isRunning(),
+          transport: transportInfo.transport,
+        },
+        dsh: {
+          enabled: Boolean(dshAdapter),
+          running: dshAdapter ? dshAdapter.isRunning() : false,
+          transport: dshAdapter ? dshAdapter.getTransportInfo().transport : 'stdio',
+        },
+      },
     };
   }
 
@@ -498,7 +757,7 @@ export class TaskManager {
     return {
       task,
       approvals: this.store.listApprovalsForTask(taskId),
-      resumeCommand: formatResumeCommand(task.threadId),
+      resumeCommand: this.formatTaskResumeCommand(task),
     };
   }
 
@@ -604,6 +863,15 @@ export class TaskManager {
   }
 
   submitTask(input: SubmitTaskInput): SubmitTaskResult {
+    const worker: WorkerKind = input.worker ?? 'codex';
+    this.getAdapter(worker);
+    this.assertWorkerNotStopping(worker);
+    this.policyForMode(worker, input.mode);
+    const state = this.collabModeState;
+    if ((worker === 'codex' && !state.codexAllowed) || (worker === 'dsh' && !state.dshAllowed)) {
+      throw new Error(`Worker "${worker}" is disallowed in collaboration mode "${state.mode}"`);
+    }
+
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error('Task prompt must not be empty');
 
@@ -614,9 +882,10 @@ export class TaskManager {
       );
     }
 
-    const promptHash = hashPrompt(input.mode, prompt);
+    const promptHash = hashPrompt(worker, input.mode, prompt);
     const sinceMs = Date.now() - this.config.guardrails.idempotencyCooldownMs;
     const duplicate = this.store.findRecentDuplicateTask({
+      worker,
       idempotencyKey: input.idempotencyKey,
       projectId: input.projectId,
       promptHash,
@@ -630,12 +899,12 @@ export class TaskManager {
         action: 'task_deduplicated',
         projectId: input.projectId,
         taskId: duplicate.id,
-        detail: { idempotencyKey: input.idempotencyKey ?? null },
+        detail: { worker, idempotencyKey: input.idempotencyKey ?? null },
       });
       return {
         task: duplicate,
         deduplicated: true,
-        resumeCommand: formatResumeCommand(duplicate.threadId),
+        resumeCommand: this.formatTaskResumeCommand(duplicate),
       };
     }
 
@@ -648,6 +917,7 @@ export class TaskManager {
     try {
       task = this.store.createTask({
         id: taskId,
+        worker,
         idempotencyKey: input.idempotencyKey ?? null,
         origin: input.origin,
         projectId: input.projectId,
@@ -671,13 +941,13 @@ export class TaskManager {
       action: 'task_submitted',
       projectId: input.projectId,
       taskId: task.id,
-      detail: { mode: input.mode, idempotencyKey: input.idempotencyKey ?? null },
+      detail: { worker, mode: input.mode, idempotencyKey: input.idempotencyKey ?? null },
     });
 
-    this.emitEvent(task.id, 'task_status', { status: task.status, mode: task.mode });
+    this.emitEvent(task.id, 'task_status', { status: task.status, mode: task.mode, worker });
     this.broadcastSnapshot(task.id);
 
-    void this.dispatchInitialTurn(task.id, project.rootPath, project.permissionMode, input.model);
+    void this.dispatchInitialTurn(task.id, worker, project.rootPath, project.permissionMode, input.model);
 
     return {
       task,
@@ -692,8 +962,11 @@ export class TaskManager {
 
     const task = this.store.getTask(input.taskId);
     if (!task) throw new Error(`Task not found: ${input.taskId}`);
+    const worker: WorkerKind = task.worker ?? 'codex';
+    this.getAdapter(worker);
+    this.assertWorkerNotStopping(worker);
     if (!task.threadId) {
-      throw new Error(`Task "${task.id}" has no Codex threadId yet`);
+      throw new Error(`Task "${task.id}" has no ${worker} threadId yet`);
     }
     if (task.status === 'QUEUED' || task.status === 'RUNNING' || task.status === 'WAITING_APPROVAL') {
       throw new Error(`Task "${task.id}" is currently ${task.status}; wait or interrupt first`);
@@ -710,6 +983,7 @@ export class TaskManager {
     }
 
     const mode = input.mode ?? task.mode;
+    this.policyForMode(worker, mode);
     const project = this.sandbox.getProject(task.projectId);
     if (mode === 'execute' && project.permissionMode !== 'codex_work') {
       throw new Error(
@@ -753,7 +1027,7 @@ export class TaskManager {
     this.emitEvent(task.id, 'task_status', { status: 'RUNNING', followup: true, mode });
     this.broadcastSnapshot(task.id);
 
-    void this.dispatchFollowupTurn(task.id, task.threadId, project.rootPath, mode, prompt, input.model);
+    void this.dispatchFollowupTurn(task.id, worker, task.threadId, project.rootPath, mode, prompt, input.model);
     return updated;
   }
 
@@ -811,7 +1085,7 @@ export class TaskManager {
       lastSeq,
       progress: this.getTaskProgress(latest),
       contextUsage: computeContextUsage(latest.tokenUsageJson),
-      resumeCommand: formatResumeCommand(latest.threadId),
+      resumeCommand: this.formatTaskResumeCommand(latest),
       timedOut: !WAIT_STOP_STATUSES.has(latest.status),
     };
   }
@@ -826,19 +1100,20 @@ export class TaskManager {
     this.flushTaskDeltas(taskId);
     this.clearTurnTimer(taskId);
 
+    const workerAdapter = this.getAdapter(task.worker ?? 'codex');
     const pendingApprovals = this.store
       .listApprovalsForTask(taskId)
       .filter((a) => a.status === 'PENDING');
     for (const approval of pendingApprovals) {
-      this.adapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Task interrupted');
+      workerAdapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Task interrupted');
     }
     this.store.cancelPendingApprovalsForTask(taskId);
 
-    if (task.threadId && task.activeTurnId && this.adapter.isRunning()) {
+    if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
       try {
-        await this.adapter.interruptTurn(task.threadId, task.activeTurnId);
+        await workerAdapter.interruptTurn(task.threadId, task.activeTurnId);
       } catch {
-        // Best-effort turn interrupt if app-server is shutting down or already done
+        // Best-effort turn interrupt if worker is shutting down or already done
       }
     }
 
@@ -882,9 +1157,10 @@ export class TaskManager {
       decision,
       decidedBy,
     });
-    this.adapter.replyApproval(resolved, decision);
-
     const task = this.store.getTask(resolved.taskId);
+    const workerAdapter = this.getAdapter(task?.worker ?? 'codex');
+    workerAdapter.replyApproval(resolved, decision);
+
     if (task) {
       this.flushTaskDeltas(task.id);
       this.emitEvent(task.id, 'approval_resolved', {
@@ -935,14 +1211,16 @@ export class TaskManager {
 
     const pending = this.store.listPendingApprovals();
     for (const approval of pending) {
-      this.adapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Hub shutting down');
+      const task = this.store.getTask(approval.taskId);
+      const workerAdapter = this.adapters.get(task?.worker ?? 'codex') ?? this.adapter;
+      workerAdapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Hub shutting down');
       this.store.cancelPendingApprovalsForTask(approval.taskId);
     }
 
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
 
-    await this.adapter.stop();
+    await Promise.all([...this.adapters.values()].map((a) => a.stop().catch(() => undefined)));
     this.store.close();
   }
 
@@ -984,6 +1262,7 @@ export class TaskManager {
 
   private async dispatchInitialTurn(
     taskId: string,
+    worker: WorkerKind,
     cwd: string,
     permissionMode: 'read_only' | 'docs_write' | 'codex_work',
     model?: string
@@ -992,15 +1271,18 @@ export class TaskManager {
     if (!initial || initial.status === 'CANCELLED') return;
 
     try {
-      await this.ensureStarted();
+      const workerAdapter = this.getAdapter(worker);
+      if (worker === 'codex') {
+        await this.ensureStarted('codex');
+      }
       const current = this.store.getTask(taskId);
       if (!current || current.status === 'CANCELLED') return;
 
-      const { threadId } = await this.adapter.startThread({
+      const { threadId } = await workerAdapter.startThread({
         cwd,
         mode: current.mode,
         permissionMode,
-        model,
+        model: model ?? this.policyForMode(worker, current.mode).workers[worker].defaultModel,
       });
 
       this.threadToTaskId.set(threadId, taskId);
@@ -1017,11 +1299,11 @@ export class TaskManager {
         latestInterimText: null,
         softTimeoutTriggered: false,
       });
-      this.emitEvent(taskId, 'thread_started', { threadId });
-      this.emitEvent(taskId, 'task_status', { status: 'RUNNING' });
+      this.emitEvent(taskId, 'thread_started', { threadId, worker });
+      this.emitEvent(taskId, 'task_status', { status: 'RUNNING', worker });
       this.broadcastSnapshot(taskId);
 
-      await this.startAndRecordTurn(runningTask, threadId, cwd, runningTask.mode, runningTask.prompt, model);
+      await this.startAndRecordTurn(runningTask, worker, threadId, cwd, runningTask.mode, runningTask.prompt, model);
     } catch (error) {
       this.failTaskFromDispatch(taskId, error);
     }
@@ -1029,6 +1311,7 @@ export class TaskManager {
 
   private async dispatchFollowupTurn(
     taskId: string,
+    worker: WorkerKind,
     threadId: string,
     cwd: string,
     mode: TaskMode,
@@ -1036,16 +1319,19 @@ export class TaskManager {
     model?: string
   ): Promise<void> {
     try {
-      await this.ensureStarted();
+      const workerAdapter = this.getAdapter(worker);
+      if (worker === 'codex') {
+        await this.ensureStarted('codex');
+      }
       const current = this.store.getTask(taskId);
       if (!current || current.status === 'CANCELLED') return;
 
       try {
-        await this.adapter.resumeThread(threadId, cwd);
+        await workerAdapter.resumeThread(threadId, cwd, mode);
       } catch {
-        // Thread may already be loaded in the active app-server process
+        // Thread may already be loaded in the active worker process
       }
-      await this.startAndRecordTurn(current, threadId, cwd, mode, prompt, model);
+      await this.startAndRecordTurn(current, worker, threadId, cwd, mode, prompt, model);
     } catch (error) {
       this.failTaskFromDispatch(taskId, error);
     }
@@ -1053,19 +1339,23 @@ export class TaskManager {
 
   private async startAndRecordTurn(
     task: TaskRecord,
+    worker: WorkerKind,
     threadId: string,
     cwd: string,
     mode: TaskMode,
     prompt: string,
     model?: string
   ): Promise<void> {
+    const workerAdapter = this.getAdapter(worker);
     this.resetTurnTimer(task.id);
-    const { turnId } = await this.adapter.startTurn({
+    const policy = this.policyForMode(worker, mode);
+    const { turnId } = await workerAdapter.startTurn({
       threadId,
       prompt,
       mode,
       cwd,
-      model,
+      model: model ?? policy.workers[worker].defaultModel,
+      policyDirective: formatWorkerPolicyDirective(policy, worker),
       useStructuredOutput: true,
     });
     const latest = this.store.getTask(task.id);
@@ -1276,12 +1566,13 @@ export class TaskManager {
     const task = this.store.getTask(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) return;
 
+    const workerAdapter = this.getAdapter(task.worker ?? 'codex');
     // Cancel any leftover approvals if turn ended unexpectedly
     const leftover = this.store
       .listApprovalsForTask(taskId)
       .filter((a) => a.status === 'PENDING');
     for (const a of leftover) {
-      this.adapter.rejectApprovalIfPending(a.id, a.rpcRequestId, 'Turn completed');
+      workerAdapter.rejectApprovalIfPending(a.id, a.rpcRequestId, 'Turn completed');
     }
     this.store.cancelPendingApprovalsForTask(taskId);
 
@@ -1347,23 +1638,23 @@ export class TaskManager {
     this.notifyWaiters(taskId);
   }
 
-  private handleApprovalRequest(req: NormalizedApprovalRequest): void {
+  private handleApprovalRequest(worker: WorkerKind, req: NormalizedApprovalRequest): void {
+    const workerAdapter = this.adapters.get(worker) ?? this.adapter;
     const taskId = this.threadToTaskId.get(req.threadId);
     if (!taskId) {
-      this.adapter.rejectApprovalIfPending('unknown', String(req.rpcRequestId), 'Unknown thread');
+      workerAdapter.rejectApprovalIfPending('unknown', String(req.rpcRequestId), 'Unknown thread');
       return;
     }
     const task = this.store.getTask(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) {
-      this.adapter.rejectApprovalIfPending('unknown', String(req.rpcRequestId), 'Task not active');
+      workerAdapter.rejectApprovalIfPending('unknown', String(req.rpcRequestId), 'Task not active');
       return;
     }
 
     this.flushTaskDeltas(taskId);
-    this.clearTurnTimer(taskId);
 
     const approvalId = `appr_${randomUUID()}`;
-    this.adapter.trackApprovalRpcId(approvalId, req.rpcRequestId);
+    workerAdapter.trackApprovalRpcId(approvalId, req.rpcRequestId);
     const approval = this.store.createApproval({
       id: approvalId,
       taskId,
@@ -1375,16 +1666,6 @@ export class TaskManager {
       reason: req.reason,
       rawParams: req.rawParams,
     });
-
-    if (task.status !== 'WAITING_APPROVAL') {
-      this.store.updateTask(taskId, { status: 'WAITING_APPROVAL' });
-      this.emitEvent(taskId, 'task_status', { status: 'WAITING_APPROVAL', approvalId: approval.id }, req.turnId);
-    }
-    const rt = this.runtimeStates.get(taskId);
-    if (rt) {
-      rt.phase = 'waiting_approval';
-      if (req.command) rt.activeCommand = truncateSingleLine(req.command, 140);
-    }
 
     this.emitEvent(
       taskId,
@@ -1399,16 +1680,82 @@ export class TaskManager {
       },
       req.turnId
     );
+
+    if (this.matchesAutoApproveScope(worker)) {
+      const canSingleUse = workerAdapter.canAutoApproveSingleUse
+        ? workerAdapter.canAutoApproveSingleUse(approval)
+        : true;
+      if (canSingleUse) {
+        const resolved = this.store.resolveApproval({
+          id: approval.id,
+          decision: 'accept',
+          decidedBy: 'auto-approve',
+        });
+        workerAdapter.replyApproval(resolved, 'accept');
+        this.emitEvent(
+          taskId,
+          'approval_resolved',
+          {
+            approvalId: resolved.id,
+            decision: resolved.decision,
+            decidedBy: 'auto-approve',
+            autoApproved: true,
+            summary: resolved.summary,
+          },
+          req.turnId
+        );
+        this.store.appendAuditLog({
+          origin: 'system',
+          actor: 'auto-approve',
+          action: 'approval_auto_decided',
+          projectId: task.projectId,
+          taskId: task.id,
+          detail: {
+            approvalId: resolved.id,
+            decision: 'accept',
+            worker,
+            taskOrigin: task.origin,
+            scope: this.autoApproveState.scope,
+          },
+        });
+        this.broadcastApprovalUpdate(taskId, resolved);
+        this.broadcastSnapshot(taskId);
+        return;
+      }
+
+      this.emitEvent(
+        taskId,
+        'warning',
+        {
+          message: `Auto-approval skipped for "${approval.summary}": worker did not offer a single-use allow_once option; pausing for manual L2 approval so disabling remains reversible.`,
+        },
+        req.turnId
+      );
+    }
+
+    this.clearTurnTimer(taskId);
+
+    if (task.status !== 'WAITING_APPROVAL') {
+      this.store.updateTask(taskId, { status: 'WAITING_APPROVAL' });
+      this.emitEvent(taskId, 'task_status', { status: 'WAITING_APPROVAL', approvalId: approval.id }, req.turnId);
+    }
+    const rt = this.runtimeStates.get(taskId);
+    if (rt) {
+      rt.phase = 'waiting_approval';
+      if (req.command) rt.activeCommand = truncateSingleLine(req.command, 140);
+    }
+
     this.broadcastApprovalUpdate(taskId, approval);
     this.broadcastSnapshot(taskId);
     this.notifyWaiters(taskId);
   }
 
-  private handleAdapterExit(info: { code: number | null; signal: string | null }): void {
+  private handleAdapterExit(worker: WorkerKind, info: { code: number | null; signal: string | null }): void {
     if (this.shutDown) return;
-    const message = `codex app-server exited unexpectedly (code=${info.code}, signal=${info.signal})`;
+    const workerLabel = worker === 'dsh' ? 'dsh acp' : 'codex app-server';
+    const message = `${workerLabel} exited unexpectedly (code=${info.code}, signal=${info.signal})`;
     for (const status of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL'] as const) {
-      const activeTasks = this.store.listTasks({ status, limit: 200 });
+      const activeTasks = this.store.listTasks({ worker, status, limit: 200 });
       for (const task of activeTasks) {
         this.flushTaskDeltas(task.id);
         this.clearTurnTimer(task.id);
@@ -1521,9 +1868,10 @@ export class TaskManager {
     );
     this.broadcastSnapshot(taskId);
 
-    if (task.threadId && task.activeTurnId && this.adapter.isRunning()) {
+    const workerAdapter = this.adapters.get(task.worker ?? 'codex') ?? this.adapter;
+    if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
       try {
-        await this.adapter.steerTurn(
+        await workerAdapter.steerTurn(
           task.threadId,
           task.activeTurnId,
           'TIME LIMIT WARNING: You are approaching the turn timeout. Do not start new long commands or scans. Immediately summarize all verified findings so far and emit your final structured JSON report.'
@@ -1547,9 +1895,10 @@ export class TaskManager {
     this.flushTaskDeltas(taskId);
     this.store.cancelPendingApprovalsForTask(taskId);
 
-    if (task.threadId && task.activeTurnId && this.adapter.isRunning()) {
+    const workerAdapter = this.adapters.get(task.worker ?? 'codex') ?? this.adapter;
+    if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
       try {
-        await this.adapter.interruptTurn(task.threadId, task.activeTurnId);
+        await workerAdapter.interruptTurn(task.threadId, task.activeTurnId);
       } catch {
         // ignore
       }

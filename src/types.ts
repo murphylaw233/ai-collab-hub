@@ -8,6 +8,51 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 
 export type ClientOrigin = 'antigravity' | 'gemini_app' | 'system';
 
+export type WorkerKind = 'codex' | 'dsh';
+
+export type CollabMode = 'codex_only' | 'dsh_only' | 'dual' | 'remote_hybrid';
+
+export interface CollabModeState {
+  mode: CollabMode;
+  defaultWorker: WorkerKind;
+  codexAllowed: boolean;
+  dshAllowed: boolean;
+  remoteEnabled: boolean;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export type AllowedNpmAction = 'install' | 'setup:local' | 'typecheck' | 'build' | 'test' | 'probe:dsh';
+
+export interface NpmOpResult {
+  action: AllowedNpmAction;
+  ok: boolean;
+  exitCode: number | null;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  output: string;
+}
+
+export interface EnvSnapshot {
+  nodeVersion: string;
+  platform: string;
+  hubRoot: string;
+  configPath: string | null;
+  hasNodeModules: boolean;
+  hasDistBuild: boolean;
+  codexTransport: string;
+  dsh: { enabled: boolean; profile: string; command: string | null; found: boolean };
+  allowedNpmActions: AllowedNpmAction[];
+  runningOp: AllowedNpmAction | null;
+  lastOp: NpmOpResult | null;
+}
+
+export interface IOpsRunner {
+  getEnvSnapshot(): EnvSnapshot;
+  runNpmAction(action: AllowedNpmAction): Promise<NpmOpResult>;
+}
+
 export type ProjectPermissionMode = 'read_only' | 'docs_write' | 'codex_work';
 
 export interface ProjectConfig {
@@ -38,6 +83,17 @@ export interface CodexRuntimeConfig {
   defaultApprovalPolicy: 'on-request' | 'untrusted' | 'never';
   defaultSandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
   ephemeralThreads: boolean;
+}
+
+export type DshReasoningEffort = 'off' | 'low' | 'high' | 'max';
+
+export interface DshRuntimeConfig {
+  enabled: boolean;
+  binPath?: string;
+  profile: string;
+  defaultModel?: string;
+  defaultReasoningEffort?: DshReasoningEffort;
+  defaultSandbox: 'read-only' | 'workspace-write' | 'danger-full-access';
 }
 
 export interface GuardrailConfig {
@@ -78,11 +134,54 @@ export interface HubConfig {
   dbPath: string;
   projects: ProjectConfig[];
   codex: CodexRuntimeConfig;
+  dsh?: DshRuntimeConfig;
   guardrails: GuardrailConfig;
   remote: RemoteGatewayConfig;
 }
 
 export type TaskMode = 'precheck' | 'readonly_research' | 'execute';
+
+export type DivisionPresetId = 'ag_frontend_codex_backend' | 'ag_frontend_lead_dual_backend'
+  | 'ag_commander_dual_workers' | 'custom';
+export type RoleOwner = 'antigravity' | 'codex' | 'dsh' | 'codex_or_dsh' | 'codex_and_dsh';
+
+export interface TaskRoleMapping {
+  planning: RoleOwner;
+  frontend: RoleOwner;
+  backend: RoleOwner;
+  testing: RoleOwner;
+  research: RoleOwner;
+  precheck: RoleOwner;
+  finalReview: RoleOwner;
+}
+
+export interface WorkerPolicyConfig {
+  allowedModes: TaskMode[];
+  defaultModel?: string;
+  roleDirective: string;
+  forbiddenPaths: string[];
+}
+
+export interface DivisionPolicy {
+  presetId: DivisionPresetId;
+  name: string;
+  summary: string;
+  workersExecuteOnlyNoNextPlan: boolean;
+  requirePrecheckBeforeExecute: boolean;
+  antigravityDirective: string;
+  taskRoles: TaskRoleMapping;
+  workers: { codex: WorkerPolicyConfig; dsh: WorkerPolicyConfig };
+  customInstructions: string;
+  updatedAt: number;
+  updatedBy: string;
+}
+
+export interface DivisionPresetDefinition {
+  id: Exclude<DivisionPresetId, 'custom'>;
+  name: string;
+  summary: string;
+  policy: Omit<DivisionPolicy, 'updatedAt' | 'updatedBy'>;
+}
 
 export type TaskStatus =
   | 'QUEUED'
@@ -142,6 +241,7 @@ export const CODEX_REPORT_OUTPUT_SCHEMA = {
 
 export interface TaskRecord {
   id: string;
+  worker: WorkerKind;
   idempotencyKey: string | null;
   origin: ClientOrigin;
   projectId: string;
@@ -165,6 +265,7 @@ export interface TaskRecord {
 
 export interface CreateTaskInput {
   id: string;
+  worker?: WorkerKind;
   idempotencyKey?: string | null;
   origin: ClientOrigin;
   projectId: string;
@@ -219,6 +320,15 @@ export type ApprovalKind = 'command' | 'file_change' | 'permissions' | 'user_inp
 export type ApprovalStatus = 'PENDING' | 'DECIDED' | 'EXPIRED' | 'CANCELLED';
 
 export type ApprovalDecision = 'accept' | 'acceptForSession' | 'decline' | 'cancel';
+
+export type AutoApproveScope = 'all' | 'codex' | 'dsh';
+
+export interface AutoApproveState {
+  enabled: boolean;
+  scope: AutoApproveScope;
+  enabledAt: number | null;
+  enabledBy: string | null;
+}
 
 export interface ApprovalRecord {
   id: string;
@@ -276,6 +386,7 @@ export interface AppendAuditLogInput {
 }
 
 export interface ListTasksFilter {
+  worker?: WorkerKind;
   status?: TaskStatus;
   projectId?: string;
   limit?: number;
@@ -288,6 +399,7 @@ export interface ITaskStore {
   getTask(taskId: string): TaskRecord | null;
   listTasks(filter?: ListTasksFilter): TaskRecord[];
   findRecentDuplicateTask(params: {
+    worker?: WorkerKind;
     idempotencyKey?: string | null;
     projectId: string;
     promptHash: string;

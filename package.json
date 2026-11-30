@@ -10,14 +10,21 @@
   "description": "Unified local collaboration bridge for Antigravity, Gemini App, and OpenAI Codex on native Windows.",
   "scripts": {
     "setup:local": "node scripts/setup-local.mjs",
+    "workbench": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/launch-workbench.ps1",
+    "frontend": "node scripts/workbench-server.mjs",
+    "frontend:open": "node scripts/workbench-server.mjs --open",
     "start": "node --import tsx src/index.ts",
     "start:dist": "node dist/src/index.js",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
     "test": "node --import tsx --test test/*.test.ts",
+    "test:dsh:live": "node scripts/test-antigravity-to-dsh-task.mjs",
+    "test:dsh:write": "node scripts/test-antigravity-to-dsh-write.mjs",
     "probe:codex": "node scripts/phase0-codex-probe.mjs",
     "probe:codex:live": "node scripts/phase0-codex-probe.mjs --live-turn",
-    "probe:codex:ws": "node scripts/phase1-ws-probe.mjs"
+    "probe:codex:ws": "node scripts/phase1-ws-probe.mjs",
+    "probe:dsh": "node scripts/phase0-dsh-acp-probe.mjs",
+    "probe:dsh:live": "node scripts/phase0-dsh-acp-probe.mjs --live-turn"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

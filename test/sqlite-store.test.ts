@@ -48,6 +48,7 @@ test('creates a queued task and applies partial updates with a JSON report', (t)
   assert.equal(store.getTask('missing'), null);
   assert.deepEqual(store.createTask(input), {
     ...input,
+    worker: 'codex',
     status: 'QUEUED',
     activeTurnId: null,
     turnCount: 0,
@@ -86,6 +87,7 @@ test('creates a queued task and applies partial updates with a JSON report', (t)
   });
   assert.deepEqual(updated, {
     ...input,
+    worker: 'codex',
     status: 'COMPLETED',
     activeTurnId: 'turn-a',
     turnCount: 1,

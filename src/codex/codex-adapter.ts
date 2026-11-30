@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { IWorkerAdapter } from '../worker/worker-adapter.js';
 import {
   CODEX_REPORT_OUTPUT_SCHEMA,
   type ApprovalDecision,
@@ -12,6 +13,7 @@ import {
   type InitializeResultSummary,
   type ProjectPermissionMode,
   type TaskMode,
+  type WorkerKind,
 } from '../types.js';
 
 const StructuredReportSchema = z.object({
@@ -45,6 +47,7 @@ export interface StartThreadResult {
 }
 
 export interface StartTurnInput {
+  policyDirective?: string;
   threadId: string;
   prompt: string;
   mode: TaskMode;
@@ -99,7 +102,7 @@ function formatCommand(value: unknown): string | null {
   return null;
 }
 
-export function buildWrappedPrompt(mode: TaskMode, userPrompt: string): string {
+export function buildWrappedPrompt(mode: TaskMode, userPrompt: string, policyDirective?: string): string {
   const modeHeader =
     mode === 'precheck'
       ? [
@@ -124,7 +127,8 @@ export function buildWrappedPrompt(mode: TaskMode, userPrompt: string): string {
   const utf8Hint =
     'Windows/PowerShell UTF-8: PYTHONUTF8=1 and PYTHONIOENCODING=utf-8 are set. When running PowerShell on non-ASCII/Chinese paths or text, prefix with "$OutputEncoding=[Text.UTF8Encoding]::new($false); try { [Console]::OutputEncoding=$OutputEncoding } catch {}" and pass "-Encoding utf8" for Get-Content/Set-Content (or use Python).';
 
-  return `${modeHeader}\n${utf8Hint}\n\nUSER TASK:\n${userPrompt}`;
+  return [`${modeHeader}\n${utf8Hint}`, policyDirective?.trim(), `USER TASK:\n${userPrompt}`]
+    .filter(Boolean).join('\n\n');
 }
 
 export function tryParseStructuredReport(text: string | null): CodexStructuredReport | null {
@@ -153,7 +157,8 @@ export function tryParseStructuredReport(text: string | null): CodexStructuredRe
  * Adapter translating high-level Hub orchestration commands and approvals
  * onto the codex app-server JSON-RPC protocol.
  */
-export class CodexAdapter {
+export class CodexAdapter implements IWorkerAdapter {
+  readonly workerKind: WorkerKind = 'codex';
   private readonly eventListeners = new Set<(event: NormalizedCodexEvent) => void>();
   private readonly approvalListeners = new Set<(req: NormalizedApprovalRequest) => void>();
   private readonly exitListeners = new Set<(info: { code: number | null; signal: string | null }) => void>();
@@ -164,6 +169,11 @@ export class CodexAdapter {
     private readonly rpc: ICodexRpcClient,
     private readonly config: CodexRuntimeConfig
   ) {
+    this.subscribeRpc();
+  }
+
+  private subscribeRpc(): void {
+    if (this.unsubRpc.length) return;
     this.unsubRpc.push(
       this.rpc.onNotification((method, params) => this.handleNotification(method, params)),
       this.rpc.onServerRequest((req) => this.handleServerRequest(req)),
@@ -174,6 +184,7 @@ export class CodexAdapter {
   }
 
   async start(): Promise<InitializeResultSummary> {
+    this.subscribeRpc();
     return this.rpc.start();
   }
 
@@ -190,6 +201,10 @@ export class CodexAdapter {
 
   getTransportInfo(): CodexTransportInfo {
     return this.rpc.getTransportInfo();
+  }
+
+  formatResumeCommand(threadId: string | null): string | null {
+    return threadId ? `codex resume ${threadId}` : null;
   }
 
   async readAccount(): Promise<SanitizedAccountInfo> {
@@ -254,7 +269,7 @@ export class CodexAdapter {
       input: [
         {
           type: 'text',
-          text: buildWrappedPrompt(input.mode, input.prompt),
+          text: buildWrappedPrompt(input.mode, input.prompt, input.policyDirective),
         },
       ],
     };

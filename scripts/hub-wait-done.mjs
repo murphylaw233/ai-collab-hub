@@ -122,13 +122,21 @@ function formatCompactTaskSummary(detail, baseUrl) {
         : rawFinal
       : undefined;
 
+  const worker = task.worker ?? 'codex';
+  const fallbackResume = task.threadId
+    ? worker === 'dsh'
+      ? `dsh tui --resume ${task.threadId}`
+      : `codex resume ${task.threadId}`
+    : null;
+
   return {
     taskId: task.id,
+    worker,
     status: task.status,
     projectId: task.projectId,
     mode: task.mode,
     threadId: task.threadId ?? null,
-    resumeCommand: detail.resumeCommand ?? (task.threadId ? `codex resume ${task.threadId}` : null),
+    resumeCommand: detail.resumeCommand ?? fallbackResume,
     turnCount: task.turnCount,
     verdict: report?.verdict ?? null,
     summary: report?.summary ?? null,

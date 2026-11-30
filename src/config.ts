@@ -37,6 +37,17 @@ const CodexConfigSchema = z.object({
   ephemeralThreads: z.boolean().default(false),
 });
 
+const DshConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  binPath: z.string().trim().min(1).optional(),
+  profile: z.string().trim().min(1).default('acp'),
+  defaultModel: z.string().trim().min(1).optional(),
+  defaultReasoningEffort: z.enum(['off', 'low', 'high', 'max']).optional(),
+  defaultSandbox: z
+    .enum(['read-only', 'workspace-write', 'danger-full-access'])
+    .default('workspace-write'),
+});
+
 const GuardrailsConfigSchema = z.object({
   idempotencyCooldownMs: z.number().int().min(0).default(60_000),
   maxTaskDurationMs: z.number().int().min(5_000).default(600_000),
@@ -87,6 +98,7 @@ const RawHubConfigSchema = z
     dbPath: z.string().trim().min(1).default('data/hub.sqlite'),
     projects: z.array(ProjectConfigSchema).default([]),
     codex: CodexConfigSchema.default(() => CodexConfigSchema.parse({})),
+    dsh: DshConfigSchema.default(() => DshConfigSchema.parse({})),
     guardrails: GuardrailsConfigSchema.default(() => GuardrailsConfigSchema.parse({})),
     remote: RemoteGatewayConfigSchema.default(() => RemoteGatewayConfigSchema.parse({})),
   })
@@ -203,6 +215,10 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     rawFromFile.codex && typeof rawFromFile.codex === 'object' && !Array.isArray(rawFromFile.codex)
       ? (rawFromFile.codex as Record<string, unknown>)
       : {};
+  const fileDsh =
+    rawFromFile.dsh && typeof rawFromFile.dsh === 'object' && !Array.isArray(rawFromFile.dsh)
+      ? (rawFromFile.dsh as Record<string, unknown>)
+      : {};
   const fileRemote =
     rawFromFile.remote && typeof rawFromFile.remote === 'object' && !Array.isArray(rawFromFile.remote)
       ? (rawFromFile.remote as Record<string, unknown>)
@@ -218,6 +234,7 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
   const remoteEnabledEnv = parseBoolEnv(env.HUB_REMOTE_ENABLED);
   const remoteAllowDocsEnv = parseBoolEnv(env.HUB_REMOTE_ALLOW_DOCS_WRITE);
   const remotePortEnv = parseIntEnv(env.HUB_REMOTE_PORT, 'HUB_REMOTE_PORT');
+  const dshEnabledEnv = parseBoolEnv(env.DSH_ENABLED);
 
   const merged: Record<string, unknown> = {
     ...rawFromFile,
@@ -228,6 +245,15 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
       ...(parseIntEnv(env.CODEX_WS_PORT, 'CODEX_WS_PORT') !== undefined
         ? { wsPort: parseIntEnv(env.CODEX_WS_PORT, 'CODEX_WS_PORT') }
         : {}),
+    },
+    dsh: {
+      ...fileDsh,
+      ...(dshEnabledEnv !== undefined ? { enabled: dshEnabledEnv } : {}),
+      ...(env.DSH_BIN ? { binPath: env.DSH_BIN } : {}),
+      ...(env.DSH_PROFILE ? { profile: env.DSH_PROFILE } : {}),
+      ...(env.DSH_DEFAULT_MODEL ? { defaultModel: env.DSH_DEFAULT_MODEL } : {}),
+      ...(env.DSH_REASONING_EFFORT ? { defaultReasoningEffort: env.DSH_REASONING_EFFORT } : {}),
+      ...(env.DSH_SANDBOX ? { defaultSandbox: env.DSH_SANDBOX } : {}),
     },
     remote: {
       ...fileRemote,
@@ -274,6 +300,7 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     dbPath: resolvedDbPath,
     projects: resolvedProjects,
     codex: validated.codex,
+    dsh: validated.dsh,
     guardrails: validated.guardrails,
     remote: normalizedRemote,
   };

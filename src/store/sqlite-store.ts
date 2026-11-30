@@ -19,6 +19,7 @@ import type {
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS tasks (
     id TEXT NOT NULL PRIMARY KEY,
+    worker TEXT NOT NULL DEFAULT 'codex',
     idempotency_key TEXT,
     origin TEXT NOT NULL,
     project_id TEXT NOT NULL,
@@ -87,7 +88,7 @@ const SCHEMA = `
 `;
 
 const TASK_COLUMNS = `
-  id, idempotency_key AS idempotencyKey, origin, project_id AS projectId,
+  id, worker, idempotency_key AS idempotencyKey, origin, project_id AS projectId,
   mode, status, prompt, prompt_hash AS promptHash, thread_id AS threadId,
   active_turn_id AS activeTurnId, turn_count AS turnCount,
   consecutive_errors AS consecutiveErrors, last_error AS lastError,
@@ -155,6 +156,7 @@ export class SqliteTaskStore implements ITaskStore {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
       if (dbPath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec(SCHEMA);
+      this.ensureMigrations();
     } catch (error) {
       this.db.close();
       throw error;
@@ -166,18 +168,27 @@ export class SqliteTaskStore implements ITaskStore {
     this.db.close();
   }
 
+  private ensureMigrations(): void {
+    const columns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name?: string }>;
+    const hasWorker = columns.some((c) => c.name === 'worker');
+    if (!hasWorker) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN worker TEXT NOT NULL DEFAULT 'codex';");
+    }
+    this.db.exec('CREATE INDEX IF NOT EXISTS tasks_worker_idx ON tasks (worker);');
+  }
+
   /** Creates a queued task with fresh creation and update timestamps. */
   createTask(input: CreateTaskInput): TaskRecord {
     const now = Date.now();
     const row = this.db.prepare(`
       INSERT INTO tasks (
-        id, idempotency_key, origin, project_id, mode, prompt, prompt_hash,
+        id, worker, idempotency_key, origin, project_id, mode, prompt, prompt_hash,
         thread_id, created_at, updated_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING ${TASK_COLUMNS}
     `).get(
-      input.id, input.idempotencyKey ?? null, input.origin, input.projectId, input.mode,
+      input.id, input.worker ?? 'codex', input.idempotencyKey ?? null, input.origin, input.projectId, input.mode,
       input.prompt, input.promptHash, input.threadId ?? null, now, now,
     );
     return readTask(row!);
@@ -193,6 +204,10 @@ export class SqliteTaskStore implements ITaskStore {
   listTasks(filter: ListTasksFilter = {}): TaskRecord[] {
     const conditions: string[] = [];
     const values: SQLInputValue[] = [];
+    if (filter.worker !== undefined) {
+      conditions.push('worker = ?');
+      values.push(filter.worker);
+    }
     if (filter.status !== undefined) {
       conditions.push('status = ?');
       values.push(filter.status);
@@ -216,9 +231,13 @@ export class SqliteTaskStore implements ITaskStore {
    * A nonempty idempotency key is authoritative. A null or omitted thread ID allows any thread.
    */
   findRecentDuplicateTask(params: DuplicateTaskQuery): TaskRecord | null {
-    const { idempotencyKey, projectId, promptHash, threadId, sinceMs } = params;
+    const { worker, idempotencyKey, projectId, promptHash, threadId, sinceMs } = params;
     const conditions = ["status NOT IN ('FAILED', 'CANCELLED')", 'created_at >= ?'];
     const values: SQLInputValue[] = [sinceMs];
+    if (worker !== undefined) {
+      conditions.push('worker = ?');
+      values.push(worker);
+    }
     if (idempotencyKey) {
       conditions.push('idempotency_key = ?');
       values.push(idempotencyKey);

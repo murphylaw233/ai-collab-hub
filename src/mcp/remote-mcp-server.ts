@@ -4,7 +4,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import type { TaskManager } from '../orchestrator/task-manager.js';
 import type { ClientOrigin, IFileSandbox, IOAuthServer, ITaskStore } from '../types.js';
-import { registerCodexTools } from './local-mcp-server.js';
+import { registerCodexTools, registerDshTools } from './local-mcp-server.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
@@ -190,7 +190,11 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
       void mcpServer.close().catch(() => undefined);
     });
     try {
-      registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'gemini_app', options.getMonitorUrl());
+      const monitorUrl = options.getMonitorUrl();
+      registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'gemini_app', monitorUrl);
+      if (options.taskManager.hasWorker('dsh')) {
+        registerDshTools(mcpServer, options.taskManager, 'gemini_app', monitorUrl);
+      }
       registerFileSandboxTools(mcpServer, options.sandbox, options.store, 'gemini_app', options.allowRemoteDocsWrite);
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, body);

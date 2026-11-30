@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import type { ClientOrigin, IFileSandbox, ITaskStore, ProjectConfig, TaskStatus } from '../types.js';
+import type { ClientOrigin, IFileSandbox, ITaskStore, ProjectConfig, TaskStatus, WorkerKind } from '../types.js';
 import {
   ProjectConfigSchema,
   removeProjectFromConfigFile,
@@ -84,48 +84,35 @@ function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise
   });
 }
 
-export function registerCodexTools(
+function registerWorkerToolSet(
   server: McpServer,
   taskManager: TaskManager,
-  sandbox: IFileSandbox,
   origin: ClientOrigin,
-  monitorUrl: string
+  monitorUrl: string,
+  worker: WorkerKind
 ): void {
-  server.registerTool(
-    'project_list',
-    {
-      title: 'List Authorized Projects',
-      description: 'List all authorized local workspace projects and their permission modes.',
-      inputSchema: {},
-    },
-    async () => {
-      try {
-        return toolOk({ projects: sandbox.listProjects() });
-      } catch (err) {
-        return toolErr(err);
-      }
-    }
-  );
+  const prefix = worker === 'dsh' ? 'dsh' : 'codex';
+  const label = worker === 'dsh' ? 'DSH (DeepSeek Harness)' : 'Codex';
 
   server.registerTool(
-    'codex_submit',
+    `${prefix}_submit`,
     {
-      title: 'Submit Codex Task',
-      description:
-        'Submit an asynchronous task to local Codex (precheck, readonly_research, or execute). Returns immediately with taskId.',
+      title: `Submit ${label} Task`,
+      description: `Submit an asynchronous task to local ${label} (precheck, readonly_research, or execute). Returns immediately with taskId.`,
       inputSchema: {
         projectId: z.string().min(1).describe('Registered project ID from project_list'),
         mode: z
           .enum(['precheck', 'readonly_research', 'execute'])
           .describe('precheck/readonly_research run read-only; execute allows scoped workspace edits'),
-        prompt: z.string().min(1).describe('Clear task instruction for Codex'),
+        prompt: z.string().min(1).describe(`Clear task instruction for ${label}`),
         idempotencyKey: z.string().min(1).optional().describe('Optional deduplication key'),
-        model: z.string().min(1).optional().describe('Optional Codex model override'),
+        model: z.string().min(1).optional().describe(`Optional ${label} model override`),
       },
     },
     async ({ projectId, mode, prompt, idempotencyKey, model }) => {
       try {
         const result = taskManager.submitTask({
+          worker,
           origin,
           projectId,
           mode,
@@ -135,6 +122,7 @@ export function registerCodexTools(
         });
         return toolOk({
           taskId: result.task.id,
+          worker: result.task.worker,
           status: result.task.status,
           mode: result.task.mode,
           projectId: result.task.projectId,
@@ -150,13 +138,12 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_wait',
+    `${prefix}_wait`,
     {
-      title: 'Wait for Codex Task',
-      description:
-        'Wait briefly (up to 15s) until the Codex task finishes, fails, cancels, or pauses for L2 human approval.',
+      title: `Wait for ${label} Task`,
+      description: `Wait briefly (up to 15s) until the ${label} task finishes, fails, cancels, or pauses for L2 human approval.`,
       inputSchema: {
-        taskId: z.string().min(1).describe('Task ID returned by codex_submit'),
+        taskId: z.string().min(1).describe(`Task ID returned by ${prefix}_submit`),
         timeoutMs: z
           .number()
           .int()
@@ -179,6 +166,7 @@ export function registerCodexTools(
         const pendingApprovals = res.approvals.filter((a) => a.status === 'PENDING');
         return toolOk({
           taskId: res.task.id,
+          worker: res.task.worker,
           status: res.task.status,
           timedOut: res.timedOut,
           threadId: res.task.threadId,
@@ -211,9 +199,9 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_status',
+    `${prefix}_status`,
     {
-      title: 'Get Codex Task Status',
+      title: `Get ${label} Task Status`,
       description: 'Inspect current task status, threadId, approvals, and resume command.',
       inputSchema: {
         taskId: z.string().min(1).describe('Task ID'),
@@ -238,9 +226,9 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_result',
+    `${prefix}_result`,
     {
-      title: 'Get Codex Task Result',
+      title: `Get ${label} Task Result`,
       description:
         'Retrieve structured report, final message, latest diff, approvals, and optional event log for a task.',
       inputSchema: {
@@ -271,6 +259,7 @@ export function registerCodexTools(
           : undefined;
         return toolOk({
           taskId: detail.task.id,
+          worker: detail.task.worker,
           projectId: detail.task.projectId,
           mode: detail.task.mode,
           status: detail.task.status,
@@ -295,10 +284,10 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_followup',
+    `${prefix}_followup`,
     {
-      title: 'Send Follow-up to Codex Task',
-      description: 'Continue an existing Codex thread with a follow-up instruction.',
+      title: `Send Follow-up to ${label} Task`,
+      description: `Continue an existing ${label} session/thread with a follow-up instruction.`,
       inputSchema: {
         taskId: z.string().min(1).describe('Existing task ID with threadId'),
         prompt: z.string().min(1).describe('Follow-up instruction'),
@@ -315,12 +304,14 @@ export function registerCodexTools(
           mode,
           model,
         });
+        const detail = taskManager.getTaskDetail(task.id);
         return toolOk({
           taskId: task.id,
+          worker: task.worker,
           status: task.status,
           threadId: task.threadId,
           turnCount: task.turnCount,
-          resumeCommand: task.threadId ? `codex resume ${task.threadId}` : null,
+          resumeCommand: detail?.resumeCommand ?? null,
           monitorUrl,
         });
       } catch (err) {
@@ -330,9 +321,9 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_interrupt',
+    `${prefix}_interrupt`,
     {
-      title: 'Interrupt Codex Task',
+      title: `Interrupt ${label} Task`,
       description: 'Interrupt and cancel a queued, running, or waiting task.',
       inputSchema: {
         taskId: z.string().min(1).describe('Task ID to cancel'),
@@ -343,6 +334,7 @@ export function registerCodexTools(
         const task = await taskManager.interruptTask(taskId, origin, origin);
         return toolOk({
           taskId: task.id,
+          worker: task.worker,
           status: task.status,
           monitorUrl,
         });
@@ -353,10 +345,10 @@ export function registerCodexTools(
   );
 
   server.registerTool(
-    'codex_list_tasks',
+    `${prefix}_list_tasks`,
     {
-      title: 'List Codex Tasks',
-      description: 'List recent Codex tasks optionally filtered by status or projectId.',
+      title: `List ${label} Tasks`,
+      description: `List recent ${label} tasks optionally filtered by status or projectId.`,
       inputSchema: {
         status: z
           .enum(['QUEUED', 'RUNNING', 'WAITING_APPROVAL', 'COMPLETED', 'FAILED', 'CANCELLED'])
@@ -368,6 +360,7 @@ export function registerCodexTools(
     async ({ status, projectId, limit }) => {
       try {
         const tasks = taskManager.listTasks({
+          worker,
           status: status as TaskStatus | undefined,
           projectId,
           limit: limit ?? 25,
@@ -375,6 +368,7 @@ export function registerCodexTools(
         return toolOk({
           tasks: tasks.map((t) => ({
             id: t.id,
+            worker: t.worker,
             origin: t.origin,
             projectId: t.projectId,
             mode: t.mode,
@@ -391,6 +385,44 @@ export function registerCodexTools(
       }
     }
   );
+}
+
+export function registerCodexTools(
+  server: McpServer,
+  taskManager: TaskManager,
+  sandbox: IFileSandbox,
+  origin: ClientOrigin,
+  monitorUrl: string
+): void {
+  server.registerTool(
+    'project_list',
+    {
+      title: 'List Authorized Projects',
+      description: 'List authorized workspace projects, their permission modes, and the active division of labor.',
+      inputSchema: {},
+    },
+    async () => {
+      try {
+        const { presetId, name, summary, workersExecuteOnlyNoNextPlan, requirePrecheckBeforeExecute,
+          taskRoles, antigravityDirective } = taskManager.getDivisionPolicy();
+        return toolOk({ projects: sandbox.listProjects(), activeDivisionPolicy: { presetId, name, summary,
+          workersExecuteOnlyNoNextPlan, requirePrecheckBeforeExecute, taskRoles, antigravityDirective } });
+      } catch (err) {
+        return toolErr(err);
+      }
+    }
+  );
+
+  registerWorkerToolSet(server, taskManager, origin, monitorUrl, 'codex');
+}
+
+export function registerDshTools(
+  server: McpServer,
+  taskManager: TaskManager,
+  origin: ClientOrigin,
+  monitorUrl: string
+): void {
+  registerWorkerToolSet(server, taskManager, origin, monitorUrl, 'dsh');
 }
 
 export interface LocalMcpHandlerOptions {
@@ -410,6 +442,14 @@ export function registerLocalProjectAdminTools(
   configPath: string | undefined,
   monitorUrl: string
 ): void {
+  server.registerTool('collab_policy_get', {
+    description: 'Read the live division of labor and available presets.',
+    inputSchema: {}, annotations: { readOnlyHint: true },
+  }, async () => toolOk({
+    policy: taskManager.getDivisionPolicy(),
+    presets: taskManager.listDivisionPresets().map(({ id, name, summary }) => ({ id, name, summary })),
+  }));
+
   server.registerTool(
     'project_register',
     {
@@ -575,6 +615,9 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
     });
     const monitorUrl = options.getMonitorUrl();
     registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'antigravity', monitorUrl);
+    if (options.taskManager.hasWorker('dsh')) {
+      registerDshTools(mcpServer, options.taskManager, 'antigravity', monitorUrl);
+    }
     registerLocalProjectAdminTools(
       mcpServer,
       options.taskManager,

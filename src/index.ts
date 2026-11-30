@@ -1,14 +1,18 @@
 import { createServer, type Server } from 'node:http';
-import { resolve } from 'node:path';
+import { findPackageJSON } from 'node:module';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadHubConfig } from './config.js';
 import { CodexAdapter } from './codex/codex-adapter.js';
 import { createCodexRpcClient } from './codex/rpc-client.js';
+import { DshAdapter } from './dsh/dsh-adapter.js';
 import { createLocalMcpHandler } from './mcp/local-mcp-server.js';
 import { createRemoteMcpHandler } from './mcp/remote-mcp-server.js';
 import { createOAuthServer } from './oauth/oauth-server.js';
 import { createSqliteOAuthStore } from './oauth/oauth-store.js';
 import { TaskManager } from './orchestrator/task-manager.js';
+import type { DivisionPolicyOptions } from './policy/division-policy.js';
 import { createFileSandbox } from './sandbox/file-sandbox.js';
 import { createSqliteTaskStore } from './store/sqlite-store.js';
 import type {
@@ -17,15 +21,22 @@ import type {
   IFileSandbox,
   IOAuthServer,
   IOAuthStore,
+  IOpsRunner,
   ITaskStore,
 } from './types.js';
+import type { IWorkerAdapter } from './worker/worker-adapter.js';
 import { createUiApiHandler } from './ui/api-routes.js';
+import { createOpsRunner } from './ui/ops-runner.js';
 
 export interface CreateHubServerOptions {
+  divisionPolicyOptions?: DivisionPolicyOptions;
   config?: HubConfig;
+  configPath?: string;
+  opsRunner?: IOpsRunner;
   store?: ITaskStore;
   sandbox?: IFileSandbox;
   rpcClient?: ICodexRpcClient;
+  dshAdapter?: IWorkerAdapter;
   oauthStore?: IOAuthStore;
   oauthServer?: IOAuthServer;
   requireUiToken?: boolean;
@@ -47,7 +58,8 @@ export interface HubServerHandle {
 }
 
 export function createHubServer(options: CreateHubServerOptions = {}): HubServerHandle {
-  const config = options.config ?? loadHubConfig();
+  const config = options.config ?? loadHubConfig({ configPath: options.configPath });
+  const configPath = options.configPath ?? config.configPath;
   const store = options.store ?? createSqliteTaskStore(config.dbPath);
   const sandbox = options.sandbox ?? createFileSandbox(config.projects);
   const rpcClient =
@@ -58,7 +70,24 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
       wsPort: config.codex.wsPort,
     });
   const adapter = new CodexAdapter(rpcClient, config.codex);
-  const taskManager = new TaskManager(store, sandbox, adapter, config);
+  const dshConfig = config.dsh ?? {
+    enabled: true,
+    profile: 'acp',
+    defaultSandbox: 'workspace-write' as const,
+  };
+  const dshAdapter: IWorkerAdapter | undefined =
+    options.dshAdapter ?? (dshConfig.enabled ? new DshAdapter(dshConfig) : undefined);
+  const taskManager = new TaskManager(
+    store,
+    sandbox,
+    adapter,
+    config,
+    dshAdapter ? { dsh: dshAdapter } : {},
+    {
+      policyPath: configPath ? join(dirname(configPath), 'division-policy.json') : undefined,
+      ...options.divisionPolicyOptions,
+    }
+  );
 
   const requireUiToken = options.requireUiToken ?? process.env.HUB_UI_REQUIRE_TOKEN === 'true';
 
@@ -80,7 +109,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     taskManager,
     sandbox,
     store,
-    configPath: config.configPath,
+    configPath,
     getMonitorUrl: () => `${baseUrl()}/ui`,
   });
 
@@ -88,6 +117,13 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     boundHost: config.host,
     localToken: config.localToken,
     requireUiToken,
+    store,
+    configPath,
+    opsRunner: options.opsRunner ?? createOpsRunner({
+      hubRoot: dirname(findPackageJSON('./', import.meta.url)!),
+      config: { ...config, configPath },
+      dshEnabled: taskManager.hasWorker('dsh'),
+    }),
     taskManager,
     sandbox,
     oauthServer: oauthServer ?? undefined,
@@ -253,7 +289,14 @@ function isDirectEntrypoint(): boolean {
 }
 
 async function runCli(): Promise<void> {
-  const hub = createHubServer();
+  const config = loadHubConfig();
+  const rulesPath = 'ai-collab-hub/rules/AGENTS.md';
+  const hubRoot = dirname(findPackageJSON('./', import.meta.url)!);
+  const hub = createHubServer({ config, divisionPolicyOptions: {
+    pluginAgentsPaths: config.configPath ? [
+      join(hubRoot, 'plugin', rulesPath), join(homedir(), '.gemini/config/plugins', rulesPath),
+    ] : [],
+  } });
   await hub.start();
 
   console.log('[ai-collab-hub] Hub started');
@@ -267,6 +310,7 @@ async function runCli(): Promise<void> {
     console.log('  Remote GW  : disabled');
   }
   console.log(`  Transport  : ${hub.config.codex.transport}`);
+  console.log(`  DSH Worker : ${hub.taskManager.hasWorker('dsh') ? `enabled (profile=${hub.config.dsh?.profile ?? 'acp'})` : 'disabled'}`);
   console.log(`  Projects   : ${hub.config.projects.length}`);
   if (hub.config.localTokenGenerated) {
     console.log('  Local Token: generated ephemeral token for this run (set HUB_LOCAL_TOKEN or config/hub.json for stable MCP auth)');
@@ -285,6 +329,11 @@ async function runCli(): Promise<void> {
 
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('message', message => {
+    if (message && typeof message === 'object' && 'type' in message && message.type === 'hub:shutdown') {
+      void shutdown('IPC');
+    }
+  });
 }
 
 if (isDirectEntrypoint()) {

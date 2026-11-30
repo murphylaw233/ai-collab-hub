@@ -43,6 +43,11 @@ function main() {
         defaultSandbox: 'workspace-write',
         ephemeralThreads: false,
       },
+      dsh: {
+        enabled: true,
+        profile: 'acp',
+        defaultSandbox: 'workspace-write',
+      },
       guardrails: {
         idempotencyCooldownMs: 60000,
         maxTaskDurationMs: 600000,
@@ -68,6 +73,7 @@ function main() {
   ensureDir(PLUGIN_DEST_DIR);
   ensureDir(join(PLUGIN_DEST_DIR, 'rules'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts'));
+  ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'dsh-collab'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'collab-orchestrator'));
 
   copyFileSync(join(PLUGIN_SRC_DIR, 'plugin.json'), join(PLUGIN_DEST_DIR, 'plugin.json'));
@@ -78,6 +84,11 @@ function main() {
     skillWaiterScript
   );
   writeFileSync(join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'SKILL.md'), codexCollabSkill, 'utf8');
+  const dshCollabSkill = readFileSync(join(PLUGIN_SRC_DIR, 'skills', 'dsh-collab', 'SKILL.md'), 'utf8').replaceAll(
+    '$env:USERPROFILE\\.gemini\\config\\plugins\\ai-collab-hub\\skills\\codex-collab\\scripts\\hub-wait-done.mjs',
+    skillWaiterScript
+  );
+  writeFileSync(join(PLUGIN_DEST_DIR, 'skills', 'dsh-collab', 'SKILL.md'), dshCollabSkill, 'utf8');
   copyFileSync(
     join(PROJECT_ROOT, 'scripts', 'hub-wait-done.mjs'),
     join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts', 'hub-wait-done.mjs')

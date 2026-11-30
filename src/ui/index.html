@@ -25,14 +25,16 @@
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
     body { margin: 0; background: var(--bg); color: var(--text); }
-    button, input, select { font: inherit; }
-    button, select, input[type="password"], input[readonly] {
+    button, input, select, textarea { font: inherit; }
+    button, select, input[type="password"], input[type="text"], input[readonly], textarea {
       color: var(--text);
       background: var(--inset);
       border: 1px solid var(--line);
       border-radius: 7px;
       padding: .46rem .72rem;
     }
+    textarea { width: 100%; resize: vertical; min-height: 4.5rem; }
+    input[type="text"] { width: 100%; min-width: 0; }
     button { cursor: pointer; }
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { cursor: default; opacity: .55; }
@@ -130,8 +132,8 @@
       border-bottom: 1px solid var(--line);
     }
     .caption { justify-content: space-between; }
-    .filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin-top: .75rem; }
-    .filters label { display: grid; gap: .32rem; min-width: 0; color: var(--muted); font-size: .85rem; }
+    .filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; margin-top: .75rem; }
+    .filters label { display: grid; gap: .32rem; min-width: 0; color: var(--muted); font-size: .82rem; }
     select { min-width: 0; width: 100%; }
     .waiting-banner {
       width: 100%;
@@ -255,6 +257,197 @@
     dialog::backdrop { background: #070b14bb; }
     dialog form, dialog label { display: grid; gap: .6rem; }
     dialog .actions { justify-content: flex-end; }
+    .warn-callout {
+      padding: .65rem .75rem;
+      border-radius: 8px;
+      border: 1px solid #75552b;
+      background: #241f1b;
+      color: #f4d6a8;
+      line-height: 1.5;
+    }
+    .check-row {
+      display: flex !important;
+      align-items: flex-start;
+      gap: .5rem;
+      cursor: pointer;
+    }
+    .check-row input[type="checkbox"] { width: auto; margin-top: .2rem; accent-color: var(--accent); }
+    button.auto-approve-on {
+      color: #ffe3b3;
+      border-color: #9e6b2d;
+      background: #332516;
+    }
+
+    .nav-tabs {
+      display: flex;
+      align-items: center;
+      gap: .3rem;
+      padding: .22rem;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      background: var(--inset);
+    }
+    .nav-tabs button {
+      border-color: transparent;
+      background: transparent;
+      color: var(--muted);
+      padding: .36rem .78rem;
+      font-size: .88rem;
+      font-weight: 560;
+    }
+    .nav-tabs button[aria-selected="true"] {
+      color: var(--text);
+      background: #22354f;
+      border-color: #496c98;
+    }
+    .mode-pill {
+      cursor: pointer;
+      color: #cfe4ff;
+      border-color: #3f618b;
+      background: #17273c;
+    }
+    .view-page {
+      flex: 1;
+      min-height: 0;
+      overflow: auto;
+      padding: 1.15rem 1.5rem 1.75rem;
+      display: grid;
+      gap: 1rem;
+      align-content: start;
+    }
+    .surface-card {
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--panel);
+      padding: 1rem 1.15rem;
+      display: grid;
+      gap: .85rem;
+    }
+    .card-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: .85rem;
+    }
+    .mode-card {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--inset);
+      padding: .95rem 1rem;
+      display: grid;
+      gap: .55rem;
+      text-align: left;
+      align-content: start;
+      transition: border-color .15s ease, background .15s ease;
+    }
+    .mode-card:hover:not(:disabled) { border-color: var(--accent); background: #152336; }
+    .mode-card.is-active {
+      border-color: #5a94d6;
+      background: #192d47;
+      box-shadow: 0 0 0 1px #5a94d655;
+    }
+    .mode-card h3 { font-size: .98rem; }
+    .worker-card {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: var(--inset);
+      padding: 1rem;
+      display: grid;
+      gap: .75rem;
+    }
+    .env-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: .65rem;
+    }
+    .env-item {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--inset);
+      padding: .68rem .8rem;
+      display: grid;
+      gap: .25rem;
+    }
+    .env-item .env-label { color: var(--muted); font-size: .8rem; }
+    .env-item .env-val { font-family: var(--mono); font-size: .85rem; overflow-wrap: anywhere; }
+    .ops-terminal {
+      max-height: 22rem;
+      overflow: auto;
+      padding: .75rem .85rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #0a111a;
+      color: #d0dfed;
+      font: .82rem/1.5 var(--mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .composer-card {
+      padding: .95rem 1rem;
+      border-bottom: 1px solid var(--line);
+      background: #121c2a;
+      display: grid;
+      gap: .7rem;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: .6rem;
+    }
+    .form-grid label, .form-stack label {
+      display: grid;
+      gap: .3rem;
+      color: var(--muted);
+      font-size: .84rem;
+      min-width: 0;
+    }
+    .form-stack { display: grid; gap: .65rem; }
+    .project-list-grid { display: grid; gap: .55rem; }
+    .project-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: .6rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--inset);
+      padding: .68rem .85rem;
+    }
+    .project-row-main { display: grid; gap: .22rem; min-width: 0; }
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .6rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--inset);
+      padding: .55rem .75rem;
+    }
+    .cmd-box code { font-size: .84rem; }
+    .offline-hero {
+      max-width: 34rem;
+      margin: auto;
+      display: grid;
+      gap: .85rem;
+      text-align: left;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--inset);
+      padding: 1.25rem 1.35rem;
+    }
+    .hub-logs-pre {
+      max-height: 15rem;
+      overflow: auto;
+      padding: .65rem .8rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #0a111a;
+      color: #c5d7ea;
+      font: .8rem/1.45 var(--mono);
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
 
     @media (max-width: 740px) {
       .app { height: auto; min-height: 100vh; }
@@ -273,26 +466,47 @@
         <span class="mark" aria-hidden="true">›_</span>
         <div>
           <h1>AI Collab Hub</h1>
-          <p class="muted small">本机工作监视与审批台</p>
+          <p class="muted small">本机多引擎工作台与控制中心</p>
         </div>
+        <nav class="nav-tabs" role="tablist" aria-label="主功能区">
+          <button type="button" role="tab" id="nav-workbench" data-view="workbench" aria-selected="true">工作台</button>
+          <button type="button" role="tab" id="nav-division" data-view="division" aria-selected="false">角色与分工</button>
+          <button type="button" role="tab" id="nav-modes" data-view="modes" aria-selected="false">模式切换</button>
+          <button type="button" role="tab" id="nav-launch" data-view="launch" aria-selected="false">一键启动</button>
+          <button type="button" role="tab" id="nav-npm" data-view="npm" aria-selected="false">npm 与环境</button>
+        </nav>
       </div>
       <div class="indicators" aria-label="运行状态">
         <span class="indicator" id="hub-health" data-tone="idle">Hub 检查中</span>
+        <button type="button" class="primary small" id="topbar-start-collab" hidden>一键启动 Collab</button>
         <span class="indicator" id="codex-health" data-tone="idle">Codex —</span>
+        <span class="indicator" id="dsh-health" data-tone="idle">DSH —</span>
+        <button type="button" class="badge mode-pill" id="collab-mode-pill" title="点击切换协作模式">模式 —</button>
         <span class="badge" id="transport">传输 —</span>
         <span class="badge" id="approval-count">待审批 —</span>
+        <button type="button" id="auto-approve-toggle">自动审批：关</button>
         <button type="button" id="token-settings">本机 Token</button>
       </div>
     </header>
 
-    <main class="layout">
+    <main id="view-workbench" class="layout">
       <aside class="panel" aria-labelledby="tasks-heading">
         <div class="sidebar-top">
           <div class="caption">
             <h2 id="tasks-heading">任务列表</h2>
-            <span class="muted small mono" id="list-count"></span>
+            <div class="actions">
+              <span class="muted small mono" id="list-count"></span>
+              <button type="button" class="primary small" id="toggle-composer">+ 新建任务</button>
+            </div>
           </div>
           <div class="filters">
+            <label>Worker
+              <select id="worker-filter">
+                <option value="">全部</option>
+                <option value="codex">Codex</option>
+                <option value="dsh">DSH</option>
+              </select>
+            </label>
             <label>状态
               <select id="status-filter">
                 <option value="">全部状态</option>
@@ -318,9 +532,74 @@
       </aside>
 
       <section class="panel workspace" aria-label="任务详情">
+        <form id="composer-card" class="composer-card" hidden>
+          <div class="caption">
+            <h3>新建任务派发</h3>
+            <button type="button" id="close-composer" class="small">收起</button>
+          </div>
+          <div class="form-grid">
+            <label>目标项目
+              <select id="new-task-project" required></select>
+            </label>
+            <label>执行引擎
+              <select id="new-task-worker">
+                <option value="">跟随当前协作模式</option>
+                <option value="codex">Codex</option>
+                <option value="dsh">DSH (DeepSeek Harness)</option>
+              </select>
+            </label>
+            <label>任务模式
+              <select id="new-task-mode">
+                <option value="readonly_research">readonly_research（只读调研）</option>
+                <option value="precheck">precheck（只读审计）</option>
+                <option value="execute">execute（执行修改）</option>
+              </select>
+            </label>
+            <label>模型覆盖（可选）
+              <input type="text" id="new-task-model" placeholder="如 deepseek-v4-pro / o4-mini">
+            </label>
+          </div>
+          <div class="form-stack">
+            <label>任务指令（Prompt）
+              <textarea id="new-task-prompt" rows="3" placeholder="输入清晰的目标、涉及文件范围及验收标准…" required></textarea>
+            </label>
+          </div>
+          <div class="caption">
+            <p id="composer-feedback" class="small muted wrap" role="status" hidden></p>
+            <div class="actions">
+              <button type="submit" class="primary" id="submit-task-btn">立即派发</button>
+            </div>
+          </div>
+        </form>
+
         <div class="empty" id="empty-detail">
-          <h2>选择一个任务</h2>
-          <p class="muted">在任务列表中打开任务，查看实时事件、文件差异与待审批操作。</p>
+          <div id="hub-offline-hero" class="offline-hero" hidden>
+            <div class="caption">
+              <h2>Collab Hub 尚未启动</h2>
+              <span class="badge" data-tone="warn">等待启动</span>
+            </div>
+            <p class="muted small">当前已通过命令行运行前端控制界面。可直接选择协作模式并一键启动本地 AI Collab Hub（3789），或先进入「npm 与环境」安装依赖与编译。</p>
+            <div class="form-grid">
+              <label>启动时协作模式
+                <select id="hero-start-mode">
+                  <option value="dual">双引擎并行（Codex + DSH）</option>
+                  <option value="dsh_only">仅 DSH</option>
+                  <option value="codex_only">仅 Codex</option>
+                  <option value="remote_hybrid">远端混合</option>
+                </select>
+              </label>
+            </div>
+            <div class="actions">
+              <button type="button" class="primary" id="hero-start-collab">一键启动 Collab</button>
+              <button type="button" id="hero-goto-npm">配置 npm 与环境</button>
+              <button type="button" id="hero-goto-launch">打开启动控制中心</button>
+            </div>
+            <p id="hero-start-feedback" class="small muted wrap" role="status" hidden></p>
+          </div>
+          <div id="empty-online-hint">
+            <h2>选择一个任务或新建派发</h2>
+            <p class="muted">在左侧选择任务查看实时事件、Diff 与 L2 审批，或点击「+ 新建任务」直接向 Codex / DSH 派发。</p>
+          </div>
         </div>
 
         <div id="detail-view" class="detail-view" hidden>
@@ -364,7 +643,280 @@
         </div>
       </section>
     </main>
+
+    <section id="view-division" class="view-page" aria-label="角色与分工配置" hidden>
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>角色与分工预设（一键热切换）</h2>
+            <p class="muted small">在前端直接调节 Antigravity、Codex、DSH 的职责分工，保存后立即注入 Worker Prompt、暴露给 MCP（collab_policy_get / project_list），并自动同步至插件 AGENTS.md。</p>
+          </div>
+          <div class="actions">
+            <span class="badge" id="division-active-badge">当前分工 —</span>
+            <span class="badge" id="division-exec-only-badge" data-tone="good">只执行不提方案</span>
+          </div>
+        </div>
+        <p id="division-feedback" class="small wrap" role="status" hidden></p>
+        <div class="card-grid" id="division-presets-grid"></div>
+        <p id="division-synced-note" class="muted small mono wrap" hidden></p>
+      </article>
+
+      <form id="division-form" class="form-stack">
+        <article class="surface-card">
+          <div class="caption">
+            <div>
+              <h3>任务归属矩阵与全局约束</h3>
+              <p class="muted small">修改任意项并保存会自动转为自定义分工并立即生效。</p>
+            </div>
+            <button type="submit" class="primary" id="division-save-btn">保存分工并同步生效</button>
+          </div>
+          <div class="form-grid">
+            <label>分工名称
+              <input type="text" id="div-name" required>
+            </label>
+            <label>简短摘要
+              <input type="text" id="div-summary">
+            </label>
+          </div>
+          <div class="form-grid" id="division-roles-grid"></div>
+          <label class="check-row small">
+            <input type="checkbox" id="div-exec-only" checked>
+            <span><strong>具体编写、测试只执行、返回事实与验证输出，不提供推进方案</strong>（强制注入到 Codex / DSH 系统指令并置空 next_suggested_action）</span>
+          </label>
+          <label class="check-row small">
+            <input type="checkbox" id="div-require-precheck">
+            <span>要求 Antigravity 在派发 execute 修改前先完成 precheck 风险审计</span>
+          </label>
+          <div class="form-grid">
+            <label>Antigravity 指挥职责说明
+              <textarea id="div-ag-directive" rows="2"></textarea>
+            </label>
+            <label>全局补充协作指令（可选）
+              <textarea id="div-custom-instructions" rows="2" placeholder="如：禁止修改特定目录、始终运行指定校验命令等…"></textarea>
+            </label>
+          </div>
+        </article>
+
+        <div class="card-grid">
+          <article class="surface-card">
+            <h3>Codex 执行约束</h3>
+            <div class="actions" id="div-codex-modes"></div>
+            <div class="form-grid">
+              <label>默认模型覆盖（留空清除）
+                <input type="text" id="div-codex-model" placeholder="留空使用默认模型">
+              </label>
+              <label>禁止修改路径（逗号分隔）
+                <input type="text" id="div-codex-forbidden" placeholder="如 src/ui/index.html">
+              </label>
+            </div>
+            <label>Codex 角色指令
+              <textarea id="div-codex-directive" rows="3"></textarea>
+            </label>
+          </article>
+
+          <article class="surface-card">
+            <h3>DSH 执行约束</h3>
+            <div class="actions" id="div-dsh-modes"></div>
+            <div class="form-grid">
+              <label>默认模型覆盖（留空清除）
+                <input type="text" id="div-dsh-model" placeholder="如 deepseek-flash 或 deepseek-v4-pro">
+              </label>
+              <label>禁止修改路径（逗号分隔）
+                <input type="text" id="div-dsh-forbidden" placeholder="如 src/ui/index.html">
+              </label>
+            </div>
+            <label>DSH 角色指令
+              <textarea id="div-dsh-directive" rows="3"></textarea>
+            </label>
+          </article>
+        </div>
+      </form>
+    </section>
+
+    <section id="view-modes" class="view-page" aria-label="协作模式切换" hidden>
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>协作模式切换</h2>
+            <p class="muted small">实时控制允许接单的 Worker 引擎及默认派发路由，立即生效于 MCP 与工作台。</p>
+          </div>
+          <span class="badge" id="mode-active-badge">当前模式 —</span>
+        </div>
+        <div class="env-grid" id="mode-summary-grid"></div>
+        <p id="mode-feedback" class="small wrap" role="status" hidden></p>
+        <div class="card-grid" id="mode-cards-grid"></div>
+      </article>
+
+      <article class="surface-card" id="remote-gw-card">
+        <div class="caption">
+          <div>
+            <h3>远端网关（Gemini App Remote MCP）</h3>
+            <p class="muted small">管理 OAuth 2.1 远端会话状态；如需紧急切断远端访问，可一键吊销全部 Token。</p>
+          </div>
+          <button type="button" class="danger" id="revoke-oauth-btn">吊销全部远端 Token</button>
+        </div>
+        <div class="env-grid" id="remote-info-grid"></div>
+        <p id="remote-feedback" class="small wrap" role="status" hidden></p>
+      </article>
+    </section>
+
+    <section id="view-launch" class="view-page" aria-label="一键启动与 Worker 控制" hidden>
+      <article class="surface-card" id="collab-hub-control-card" hidden>
+        <div class="caption">
+          <div>
+            <h2>Collab Hub 主服务一键启停</h2>
+            <p class="muted small">由前端控制服务（Launcher）直接拉起、优雅 IPC 停机与重启本地 AI Collab Hub（默认 3789）。</p>
+          </div>
+          <span class="indicator" id="launcher-hub-status" data-tone="idle">检测中</span>
+        </div>
+        <div class="env-grid" id="launcher-hub-meta"></div>
+        <div class="form-grid">
+          <label>启动默认协作模式
+            <select id="launcher-collab-mode">
+              <option value="dual">双引擎并行（Codex + DSH）</option>
+              <option value="dsh_only">仅 DSH</option>
+              <option value="codex_only">仅 Codex</option>
+              <option value="remote_hybrid">远端混合</option>
+            </select>
+          </label>
+        </div>
+        <div class="actions">
+          <button type="button" class="primary" id="hub-btn-start">一键启动 Collab</button>
+          <button type="button" id="hub-btn-restart">重启 Collab</button>
+          <button type="button" id="hub-btn-rebuild-restart">重编译并重启</button>
+          <button type="button" class="danger" id="hub-btn-stop">停止 Collab</button>
+        </div>
+        <p id="hub-control-feedback" class="small wrap" role="status" hidden></p>
+        <details open>
+          <summary class="small muted">Collab Hub 实时输出日志</summary>
+          <pre class="hub-logs-pre" id="hub-launcher-logs">（暂无启动日志）</pre>
+        </details>
+      </article>
+
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>Worker 引擎控制台</h2>
+            <p class="muted small">按需一键预热、重启或停止本地 Codex 与 DSH 引擎进程（存在运行中任务时自动阻止误停）。</p>
+          </div>
+          <div class="actions">
+            <button type="button" class="primary" id="launch-all-workers">一键启动可用 Worker</button>
+            <button type="button" id="refresh-launch-btn">刷新状态</button>
+          </div>
+        </div>
+        <p id="launch-feedback" class="small wrap" role="status" hidden></p>
+        <div class="card-grid" id="workers-control-grid"></div>
+      </article>
+
+      <article class="surface-card">
+        <div>
+          <h3>冷启动一键入口（桌面 / 终端）</h3>
+          <p class="muted small">当 Hub 尚未启动时，双击仓库根目录脚本或运行 npm 命令即可自动完成依赖检查、编译构建、启动服务并打开工作台。</p>
+        </div>
+        <div class="form-stack" id="cold-start-commands"></div>
+      </article>
+    </section>
+
+    <section id="view-npm" class="view-page" aria-label="npm 与环境配置" hidden>
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>运行环境与依赖自检</h2>
+            <p class="muted small">检查 Node.js、依赖目录、编译产物与本地 Codex / DSH 运行时状态。</p>
+          </div>
+          <button type="button" id="refresh-env-btn">重新检测</button>
+        </div>
+        <div class="env-grid" id="env-snapshot-grid"></div>
+      </article>
+
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>npm 一键配置与验证</h2>
+            <p class="muted small">受控白名单命令，串行执行并实时保留最近一次完整输出日志。</p>
+          </div>
+          <span class="badge" id="npm-running-badge">空闲</span>
+        </div>
+        <div class="actions" id="npm-actions-bar"></div>
+        <div class="caption">
+          <span class="muted small mono" id="npm-output-meta">尚未执行 npm 操作</span>
+          <button type="button" class="small" id="copy-npm-output" disabled>复制输出</button>
+        </div>
+        <pre class="ops-terminal" id="npm-output-log">点击上方按钮执行 npm install / setup:local / typecheck / build / test / probe:dsh…</pre>
+      </article>
+
+      <article class="surface-card">
+        <div class="caption">
+          <div>
+            <h2>已授权项目管理</h2>
+            <p class="muted small">注册或移除本机项目根目录（自动校验路径安全、持久化至 config/hub.json 并热重载）。</p>
+          </div>
+          <span class="muted small mono" id="projects-manage-count"></span>
+        </div>
+        <div class="project-list-grid" id="projects-manage-list"></div>
+        <form id="register-project-form" class="form-stack">
+          <h3>注册 / 更新本机项目</h3>
+          <div class="form-grid">
+            <label>项目 ID（字母/数字/_/-）
+              <input type="text" id="proj-id" placeholder="如 my-app" required>
+            </label>
+            <label>显示名称
+              <input type="text" id="proj-name" placeholder="如 My App" required>
+            </label>
+            <label>本机绝对路径
+              <input type="text" id="proj-root" placeholder="如 E:\Projects\my-app" required>
+            </label>
+            <label>权限模式
+              <select id="proj-mode">
+                <option value="codex_work">codex_work（允许执行修改）</option>
+                <option value="docs_write">docs_write（仅写 docs）</option>
+                <option value="read_only">read_only（仅只读）</option>
+              </select>
+            </label>
+          </div>
+          <div class="form-grid">
+            <label>项目说明（可选）
+              <input type="text" id="proj-desc" placeholder="简短描述项目用途">
+            </label>
+          </div>
+          <div class="caption">
+            <p id="project-form-feedback" class="small wrap" role="status" hidden></p>
+            <button type="submit" class="primary" id="register-project-btn">保存并热重载</button>
+          </div>
+        </form>
+      </article>
+    </section>
   </div>
+
+  <dialog id="auto-approve-dialog" aria-labelledby="auto-approve-title">
+    <form id="auto-approve-form">
+      <h2 id="auto-approve-title">二次确认：开启自动审批</h2>
+      <p class="warn-callout small">
+        开启后，所选 Worker 范围内的<strong>全部 L2 审批请求</strong>（命令执行、文件变更、权限扩展，包含本机与远端提交的任务）都将自动放行，不再等待人工确认。<br>
+        该设置<strong>仅在内存中生效</strong>，Hub 重启后会自动恢复关闭；随时可在顶栏一键关闭以拦截所有后续请求（已发出的单轮授权随本轮结束失效；DSH 若仅提供持久 allow_always 仍会暂停交由人工审批）。
+      </p>
+      <label for="auto-approve-scope">生效范围
+        <select id="auto-approve-scope">
+          <option value="all">全部 Worker（Codex + DSH）</option>
+          <option value="dsh">仅 DSH</option>
+          <option value="codex">仅 Codex</option>
+        </select>
+      </label>
+      <label class="check-row small">
+        <input type="checkbox" id="auto-approve-pending" checked>
+        <span>同时自动放行当前范围内的待审批项</span>
+      </label>
+      <label class="check-row small">
+        <input type="checkbox" id="auto-approve-confirm-check">
+        <span><strong>我已了解风险，确认在本次运行期间开启自动审批</strong></span>
+      </label>
+      <p id="auto-approve-error" class="bad small" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" id="auto-approve-cancel">取消</button>
+        <button class="danger" type="submit" id="auto-approve-confirm-btn" disabled>确认开启自动审批</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="token-dialog" aria-labelledby="token-title">
     <form id="token-form">
@@ -411,11 +963,24 @@
     const timelinePane = $('timeline-panel');
     const diffPane = $('diff-panel');
     let projects = new Map();
+    let projectRecords = [];
     let tasks = [];
     let selected = null;
     let token = readToken();
     let waitingTask = false;
     let pendingApprovals = 0;
+    let autoApproveState = { enabled: false, scope: 'all', enabledAt: null, enabledBy: null };
+    let collabModeState = null;
+    let collabModesList = [];
+    let divisionPolicy = null;
+    let divisionPresets = [];
+    let divisionSyncedFiles = [];
+    let latestHealth = null;
+    let latestEnv = null;
+    let launcherMode = false;
+    let launcherStatus = null;
+    let desiredCollabMode = 'dual';
+    let activeView = 'workbench';
     let dashboardVersion = 0;
     let listVersion = 0;
     let activeTab = 'timeline';
@@ -539,7 +1104,7 @@
         row.badge.textContent = task.status;
         row.badge.dataset.status = task.status;
         row.summary.textContent = task.prompt.replace(/\s+/g, ' ').trim().slice(0, 160) || '空 Prompt';
-        row.source.textContent = task.origin + ' · ' + task.mode;
+        row.source.textContent = (task.worker || 'codex') + ' · ' + task.origin + ' · ' + task.mode;
         row.times.textContent = '耗时 ' + elapsed(task) + ' · 更新 ' + formatTime(task.updatedAt);
         if (list.children[index] !== row.button) list.insertBefore(row.button, list.children[index] ?? null);
       });
@@ -555,6 +1120,7 @@
         setNote($('list-note'), '正在读取任务…');
       }
       const query = new URLSearchParams({ limit: '200' });
+      if ($('worker-filter').value) query.set('worker', $('worker-filter').value);
       if ($('status-filter').value) query.set('status', $('status-filter').value);
       if ($('project-filter').value) query.set('projectId', $('project-filter').value);
       try {
@@ -583,30 +1149,79 @@
       }
 
       setNote($('dashboard-note'), '');
+      requestJson('/launcher/status').then(ls => {
+        if (version !== dashboardVersion) return;
+        if (ls && ls.launcher) {
+          launcherMode = true;
+          launcherStatus = ls;
+          applyLauncherStatusUi();
+          if (!ls.hubRunning) {
+            latestHealth = null;
+            indicator('hub-health', ls.starting ? 'Hub 启动中…' : 'Hub 未启动', ls.starting ? 'live' : 'warn');
+            indicator('codex-health', 'Codex 待启动', 'idle');
+            indicator('dsh-health', 'DSH 待启动', 'idle');
+            $('transport').textContent = '传输 —';
+            indicator('approval-count', '待审批 —', 'idle');
+            updateCollabModePill();
+            setNote($('list-note'), 'Collab Hub 未启动，点击上方「一键启动 Collab」启动服务。');
+            if (activeView === 'modes') renderModesView();
+            if (activeView === 'launch') { renderWorkersControl(); renderColdStartCard(); }
+            return;
+          }
+        }
+        loadHubDashboardData(version, load);
+      }).catch(() => {
+        if (version !== dashboardVersion) return;
+        launcherMode = false;
+        launcherStatus = null;
+        applyLauncherStatusUi();
+        loadHubDashboardData(version, load);
+      });
+    }
+
+    function loadHubDashboardData(version, load) {
       load('/api/health', '读取健康状态失败', health => {
+        latestHealth = health;
         indicator('hub-health', health.ok ? 'Hub 在线' : 'Hub 异常', health.ok ? 'good' : 'bad');
-        indicator('codex-health', health.codexRunning ? 'Codex 运行中' : 'Codex 已停止', health.codexRunning ? 'good' : 'warn');
+        indicator('codex-health', health.codexRunning ? 'Codex 运行中' : 'Codex 待机', health.codexRunning ? 'good' : 'warn');
+        const dshEnabled = health.workers?.dsh?.enabled !== false;
+        indicator('dsh-health', !dshEnabled ? 'DSH 已禁用' : (health.dshRunning ? 'DSH 运行中' : 'DSH 待机'), !dshEnabled ? 'idle' : (health.dshRunning ? 'good' : 'idle'));
         $('transport').textContent = '传输 ' + (health.transport ?? '—');
         pendingApprovals = health.pendingApprovalsCount ?? 0;
         indicator('approval-count', '待审批 ' + pendingApprovals, pendingApprovals ? 'warn' : 'idle');
+        if (health.autoApprove) applyAutoApproveUi(health.autoApprove);
+        if (health.collabMode) {
+          collabModeState = health.collabMode;
+          desiredCollabMode = health.collabMode.mode;
+          updateCollabModePill();
+          syncComposerWorkers();
+        }
+        if (activeView === 'modes') renderRemoteGatewayCard();
+        if (activeView === 'launch') renderWorkersControl();
         renderWaiting();
       }, () => {
         indicator('hub-health', 'Hub 不可达', 'bad');
         indicator('codex-health', 'Codex —', 'idle');
+        indicator('dsh-health', 'DSH —', 'idle');
         $('transport').textContent = '传输 —';
         indicator('approval-count', '待审批 —', 'idle');
       });
       load('/api/projects', '读取项目失败', result => {
-        const next = new Map(result.projects.map(project => [project.id, project.name]));
-        if (next.size === projects.size && [...next].every(([id, name]) => projects.get(id) === name)) return;
+        projectRecords = Array.isArray(result.projects) ? result.projects : [];
+        const next = new Map(projectRecords.map(project => [project.id, project.name]));
+        const changed = next.size !== projects.size || ![...next].every(([id, name]) => projects.get(id) === name);
         projects = next;
-        const filter = $('project-filter');
-        const previous = filter.value;
-        filter.replaceChildren(new Option('全部项目', ''));
-        for (const [id, name] of projects) filter.add(new Option(name, id));
-        filter.value = projects.has(previous) ? previous : '';
-        renderTasks();
-        if (previous !== filter.value) refreshTasks(true);
+        if (changed) {
+          const filter = $('project-filter');
+          const previous = filter.value;
+          filter.replaceChildren(new Option('全部项目', ''));
+          for (const [id, name] of projects) filter.add(new Option(name, id));
+          filter.value = projects.has(previous) ? previous : '';
+          syncComposerProjects();
+          renderTasks();
+          if (previous !== filter.value) refreshTasks(true);
+        }
+        if (activeView === 'npm') renderProjectsManager();
       });
       load('/api/tasks?status=WAITING_APPROVAL&limit=1', '读取待审批任务失败', result => {
         waitingTask = result.tasks.length > 0;
@@ -699,6 +1314,7 @@
       $('task-status').dataset.status = status;
       $('thread-id').textContent = task?.threadId ?? '—';
       $('copy-resume').disabled = !session.resumeCommand;
+      $('copy-resume').textContent = task?.worker === 'dsh' ? '复制 dsh resume' : '复制 codex resume';
       $('resume-command').value = session.resumeCommand ?? '';
       $('resume-command').hidden = !session.resumeCommand;
       $('interrupt').disabled = !activeStatuses.has(task?.status) || pendingActions.has('task:' + session.id);
@@ -1280,6 +1896,86 @@
     }
 
     const tokenDialog = $('token-dialog');
+    const autoApproveDialog = $('auto-approve-dialog');
+    const autoApproveToggle = $('auto-approve-toggle');
+    const autoApproveConfirmCheck = $('auto-approve-confirm-check');
+    const autoApproveConfirmBtn = $('auto-approve-confirm-btn');
+
+    function formatAutoApproveScope(scope) {
+      if (scope === 'dsh') return '仅 DSH';
+      if (scope === 'codex') return '仅 Codex';
+      return '全部';
+    }
+
+    function applyAutoApproveUi(state) {
+      autoApproveState = state || { enabled: false, scope: 'all', enabledAt: null, enabledBy: null };
+      autoApproveToggle.classList.toggle('auto-approve-on', Boolean(autoApproveState.enabled));
+      autoApproveToggle.textContent = autoApproveState.enabled
+        ? '自动审批：开 (' + formatAutoApproveScope(autoApproveState.scope) + ') · 点此关闭'
+        : '自动审批：关';
+    }
+
+    autoApproveConfirmCheck.addEventListener('change', () => {
+      autoApproveConfirmBtn.disabled = !autoApproveConfirmCheck.checked;
+    });
+
+    autoApproveToggle.addEventListener('click', async () => {
+      if (autoApproveState.enabled) {
+        autoApproveToggle.disabled = true;
+        try {
+          const res = await requestJson('/api/auto-approve', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ai-collab-hub-ui' },
+            body: JSON.stringify({ enabled: false, scope: autoApproveState.scope }),
+          });
+          applyAutoApproveUi(res.autoApprove);
+          refreshDashboard();
+        } catch (error) {
+          setNote($('dashboard-note'), '关闭自动审批失败 · ' + error.message);
+        } finally {
+          autoApproveToggle.disabled = false;
+        }
+        return;
+      }
+
+      $('auto-approve-scope').value = autoApproveState.scope || 'all';
+      $('auto-approve-pending').checked = true;
+      autoApproveConfirmCheck.checked = false;
+      autoApproveConfirmBtn.disabled = true;
+      setNote($('auto-approve-error'), '');
+      autoApproveDialog.showModal();
+    });
+
+    $('auto-approve-cancel').addEventListener('click', () => autoApproveDialog.close());
+    $('auto-approve-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!autoApproveConfirmCheck.checked) {
+        setNote($('auto-approve-error'), '请先勾选二次确认复选框。');
+        return;
+      }
+      autoApproveConfirmBtn.disabled = true;
+      setNote($('auto-approve-error'), '');
+      try {
+        const res = await requestJson('/api/auto-approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ai-collab-hub-ui' },
+          body: JSON.stringify({
+            enabled: true,
+            confirmed: true,
+            scope: $('auto-approve-scope').value,
+            approvePending: $('auto-approve-pending').checked,
+          }),
+        });
+        applyAutoApproveUi(res.autoApprove);
+        autoApproveDialog.close();
+        refreshDashboard();
+        refreshTasks(false);
+        if (selected) refreshDetail(selected);
+      } catch (error) {
+        setNote($('auto-approve-error'), '开启失败 · ' + error.message);
+        autoApproveConfirmBtn.disabled = !autoApproveConfirmCheck.checked;
+      }
+    });
 
     function updateTokenLabel() {
       $('token-settings').textContent = token ? '本机 Token · 已设置' : '本机 Token';
@@ -1310,12 +2006,826 @@
       if (selected) selectTask(selected.id);
     });
 
+    $('worker-filter').addEventListener('change', () => refreshTasks(true));
     $('status-filter').addEventListener('change', () => refreshTasks(true));
     $('project-filter').addEventListener('change', () => refreshTasks(true));
     $('waiting-banner').addEventListener('click', () => {
+      showView('workbench');
       $('status-filter').value = waitStatus;
       $('project-filter').value = '';
       refreshTasks(true);
+    });
+
+    const MODE_META = {
+      codex_only: { title: '仅 Codex', desc: '仅允许 OpenAI Codex 接单执行，关闭 DSH 派发，适合纯 Codex 工程工作流。' },
+      dsh_only: { title: '仅 DSH', desc: '仅允许 DeepSeek Harness (ACP) 接单，默认派发 DSH 并禁止 Codex 派发。' },
+      dual: { title: '双引擎并行', desc: '同时开启 Codex 与 DSH，共享单项目写互斥锁，支持并行只读交叉审查。' },
+      remote_hybrid: { title: '远端混合', desc: '本机引擎配合 Gemini App Remote Gateway（3790 + OAuth 2.1）跨端协作。' }
+    };
+    const NPM_ACTION_LABELS = {
+      install: 'npm install',
+      'setup:local': 'setup:local（配置与插件）',
+      typecheck: 'typecheck（类型检查）',
+      build: 'build（编译构建）',
+      test: 'test（全量测试）',
+      'probe:dsh': 'probe:dsh（DSH 探针）'
+    };
+
+    function envBox(label, value, tone) {
+      const box = node('div', null, 'env-item');
+      box.append(node('span', label, 'env-label'));
+      const val = node('span', value, 'env-val');
+      if (tone) val.dataset.tone = tone;
+      box.append(val);
+      return box;
+    }
+
+    function showFeedback(el, msg, isError = false) {
+      el.classList.toggle('bad', isError);
+      el.classList.toggle('muted', !isError);
+      setNote(el, msg);
+    }
+
+    async function copyCommandText(text, feedbackEl, label) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showFeedback(feedbackEl, '已复制：' + label, false);
+      } catch {
+        showFeedback(feedbackEl, '复制失败，请手动复制：' + text, true);
+      }
+    }
+
+    function updateCollabModePill() {
+      const modeId = collabModeState?.mode ?? (launcherMode && !launcherStatus?.hubRunning ? desiredCollabMode : null);
+      const meta = modeId ? MODE_META[modeId] : null;
+      const prefix = launcherMode && !launcherStatus?.hubRunning ? '预设 · ' : '模式 · ';
+      $('collab-mode-pill').textContent = meta ? (prefix + meta.title) : '模式 —';
+    }
+
+    function applyLauncherStatusUi() {
+      const card = $('collab-hub-control-card');
+      const topBtn = $('topbar-start-collab');
+      const offlineHero = $('hub-offline-hero');
+      const onlineHint = $('empty-online-hint');
+      if (!launcherMode || !launcherStatus) {
+        card.hidden = true;
+        topBtn.hidden = true;
+        offlineHero.hidden = true;
+        onlineHint.hidden = false;
+        return;
+      }
+      card.hidden = false;
+      const running = Boolean(launcherStatus.hubRunning);
+      const busy = Boolean(launcherStatus.starting || launcherStatus.stopping || pendingActions.has('launcher-hub'));
+      topBtn.hidden = running;
+      topBtn.disabled = busy;
+      topBtn.textContent = launcherStatus.starting ? '正在启动 Collab…' : '一键启动 Collab';
+
+      offlineHero.hidden = running;
+      onlineHint.hidden = !running;
+      $('hero-start-collab').disabled = busy;
+      $('hero-start-collab').textContent = launcherStatus.starting ? '正在启动 Collab…' : '一键启动 Collab';
+      $('hero-start-mode').value = desiredCollabMode;
+      $('launcher-collab-mode').value = desiredCollabMode;
+
+      const statusText = launcherStatus.starting ? '正在启动…'
+        : launcherStatus.stopping ? '正在停止…'
+        : running ? (launcherStatus.managedByLauncher ? ('运行中 · PID ' + launcherStatus.managedPid) : '运行中（外部进程）')
+        : '已停止';
+      const tone = launcherStatus.starting || launcherStatus.stopping ? 'live' : (running ? 'good' : 'warn');
+      indicator('launcher-hub-status', statusText, tone);
+
+      const metaGrid = $('launcher-hub-meta');
+      metaGrid.replaceChildren(
+        envBox('前端服务地址', location.origin, 'good'),
+        envBox('目标 Hub 地址', launcherStatus.hubUrl, running ? 'good' : 'warn'),
+        envBox('托管状态', launcherStatus.managedByLauncher ? ('由前端托管 (PID ' + launcherStatus.managedPid + ')') : (running ? '外部独立运行' : '未运行')),
+        envBox('最近错误', launcherStatus.lastError ?? '无', launcherStatus.lastError ? 'bad' : 'idle')
+      );
+
+      $('hub-btn-start').disabled = busy || running;
+      $('hub-btn-restart').disabled = busy || !running || !launcherStatus.managedByLauncher;
+      $('hub-btn-rebuild-restart').disabled = busy || (running && !launcherStatus.managedByLauncher);
+      $('hub-btn-stop').disabled = busy || !running || !launcherStatus.managedByLauncher;
+
+      const logsText = Array.isArray(launcherStatus.recentLogs) && launcherStatus.recentLogs.length
+        ? launcherStatus.recentLogs.join('\n')
+        : '（暂无启动日志）';
+      $('hub-launcher-logs').textContent = logsText;
+    }
+
+    async function runLauncherHubAction(action, body = {}) {
+      if (pendingActions.has('launcher-hub')) return;
+      pendingActions.add('launcher-hub');
+      applyLauncherStatusUi();
+      const label = action === 'start' ? '正在一键启动 Collab Hub…'
+        : action === 'stop' ? '正在通过 IPC 优雅停止 Collab Hub…'
+        : (body.rebuild ? '正在重新编译并重启 Collab Hub…' : '正在重启 Collab Hub…');
+      showFeedback($('hub-control-feedback'), label, false);
+      showFeedback($('hero-start-feedback'), label, false);
+      try {
+        const res = await post('/launcher/hub/' + action, body);
+        if (res.status) launcherStatus = res.status;
+        const okMsg = action === 'start' ? 'Collab Hub 已就绪！'
+          : action === 'stop' ? 'Collab Hub 已优雅停止。'
+          : 'Collab Hub 已重启并就绪！';
+        showFeedback($('hub-control-feedback'), okMsg, false);
+        showFeedback($('hero-start-feedback'), okMsg, false);
+        refreshDashboard();
+        if (activeView === 'modes') refreshCollabModes();
+        if (activeView === 'npm') refreshEnvSnapshot();
+      } catch (error) {
+        const errMsg = '操作失败 · ' + error.message;
+        showFeedback($('hub-control-feedback'), errMsg, true);
+        showFeedback($('hero-start-feedback'), errMsg, true);
+      } finally {
+        pendingActions.delete('launcher-hub');
+        applyLauncherStatusUi();
+      }
+    }
+
+    $('topbar-start-collab').addEventListener('click', () => {
+      runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: desiredCollabMode });
+    });
+    $('hero-start-mode').addEventListener('change', () => { desiredCollabMode = $('hero-start-mode').value; updateCollabModePill(); });
+    $('launcher-collab-mode').addEventListener('change', () => { desiredCollabMode = $('launcher-collab-mode').value; updateCollabModePill(); });
+    $('hero-start-collab').addEventListener('click', () => {
+      desiredCollabMode = $('hero-start-mode').value;
+      runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: desiredCollabMode });
+    });
+    $('hero-goto-npm').addEventListener('click', () => showView('npm'));
+    $('hero-goto-launch').addEventListener('click', () => showView('launch'));
+    $('hub-btn-start').addEventListener('click', () => {
+      desiredCollabMode = $('launcher-collab-mode').value;
+      runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: desiredCollabMode });
+    });
+    $('hub-btn-restart').addEventListener('click', () => {
+      desiredCollabMode = $('launcher-collab-mode').value;
+      runLauncherHubAction('restart', { rebuild: false, collabMode: desiredCollabMode });
+    });
+    $('hub-btn-rebuild-restart').addEventListener('click', () => {
+      desiredCollabMode = $('launcher-collab-mode').value;
+      runLauncherHubAction('restart', { rebuild: true, collabMode: desiredCollabMode });
+    });
+    $('hub-btn-stop').addEventListener('click', () => runLauncherHubAction('stop', {}));
+
+    function syncComposerProjects() {
+      const sel = $('new-task-project');
+      const prev = sel.value;
+      sel.replaceChildren();
+      if (!projectRecords.length) {
+        sel.add(new Option('暂无已注册项目（请先在「npm 与环境」注册）', ''));
+        return;
+      }
+      for (const p of projectRecords) {
+        sel.add(new Option(p.name + ' (' + p.id + ' · ' + p.permissionMode + ')', p.id));
+      }
+      if (projectRecords.some(p => p.id === prev)) sel.value = prev;
+    }
+
+    function syncComposerWorkers() {
+      const sel = $('new-task-worker');
+      const opts = [...sel.options];
+      const def = collabModeState?.defaultWorker ?? 'codex';
+      if (opts[0]) opts[0].textContent = '跟随当前模式（默认 ' + def.toUpperCase() + '）';
+      const codexOpt = opts.find(o => o.value === 'codex');
+      const dshOpt = opts.find(o => o.value === 'dsh');
+      if (codexOpt) codexOpt.disabled = collabModeState ? !collabModeState.codexAllowed : false;
+      if (dshOpt) dshOpt.disabled = collabModeState ? !collabModeState.dshAllowed : false;
+      if (sel.selectedOptions[0]?.disabled) sel.value = '';
+    }
+
+    function showView(view) {
+      activeView = view;
+      for (const id of ['workbench', 'division', 'modes', 'launch', 'npm']) {
+        const active = id === view;
+        $('nav-' + id).setAttribute('aria-selected', String(active));
+        $('view-' + id).hidden = !active;
+      }
+      if (view === 'division') refreshDivisionPolicy();
+      else if (view === 'modes') refreshCollabModes();
+      else if (view === 'launch') { refreshEnvSnapshot(); renderWorkersControl(); renderColdStartCard(); }
+      else if (view === 'npm') { refreshEnvSnapshot(); renderProjectsManager(); }
+    }
+
+    for (const id of ['workbench', 'division', 'modes', 'launch', 'npm']) {
+      $('nav-' + id).addEventListener('click', () => showView(id));
+    }
+
+    const ROLE_FIELDS = [
+      ['planning', '架构规划与方案'],
+      ['frontend', '前端 UI 编写'],
+      ['backend', '后端代码编写'],
+      ['testing', '测试编写与验证'],
+      ['research', '仓库只读调研'],
+      ['precheck', '改前风险审计'],
+      ['finalReview', '最终审查验收']
+    ];
+    const ROLE_OWNERS = [
+      ['antigravity', 'Antigravity'],
+      ['codex', 'Codex'],
+      ['dsh', 'DSH'],
+      ['codex_or_dsh', 'Codex 或 DSH'],
+      ['codex_and_dsh', 'Codex + DSH 并行']
+    ];
+    const WORKER_TASK_MODES = ['precheck', 'readonly_research', 'execute'];
+
+    function buildDivisionControlsOnce() {
+      const rolesGrid = $('division-roles-grid');
+      if (!rolesGrid.childElementCount) {
+        for (const [key, label] of ROLE_FIELDS) {
+          const wrap = node('label', label);
+          const sel = node('select');
+          sel.id = 'div-role-' + key;
+          for (const [val, text] of ROLE_OWNERS) sel.add(new Option(text, val));
+          wrap.append(sel);
+          rolesGrid.append(wrap);
+        }
+      }
+      for (const worker of ['codex', 'dsh']) {
+        const container = $('div-' + worker + '-modes');
+        if (container.childElementCount) continue;
+        for (const mode of WORKER_TASK_MODES) {
+          const lbl = node('label', null, 'check-row small');
+          const cb = node('input');
+          cb.type = 'checkbox';
+          cb.id = 'div-' + worker + '-mode-' + mode;
+          cb.value = mode;
+          lbl.append(cb, node('span', mode));
+          container.append(lbl);
+        }
+      }
+    }
+
+    function renderDivisionPolicyView() {
+      buildDivisionControlsOnce();
+      const hubStopped = launcherMode && !launcherStatus?.hubRunning;
+      const busy = pendingActions.has('division-policy') || hubStopped;
+      $('division-save-btn').disabled = busy;
+
+      const presetsGrid = $('division-presets-grid');
+      presetsGrid.replaceChildren();
+      if (hubStopped) {
+        $('division-active-badge').textContent = 'Hub 未启动';
+        showFeedback($('division-feedback'), '请先在顶栏或「一键启动」页启动 Collab Hub，再调节并同步角色分工。', false);
+        return;
+      }
+
+      if (divisionPolicy) {
+        $('division-active-badge').textContent = divisionPolicy.name + (divisionPolicy.presetId === 'custom' ? '（自定义）' : '');
+        const execBadge = $('division-exec-only-badge');
+        execBadge.textContent = divisionPolicy.workersExecuteOnlyNoNextPlan ? '执行者：只执行不提方案' : '执行者：允许提建议';
+        execBadge.dataset.tone = divisionPolicy.workersExecuteOnlyNoNextPlan ? 'good' : 'warn';
+
+        $('div-name').value = divisionPolicy.name ?? '';
+        $('div-summary').value = divisionPolicy.summary ?? '';
+        $('div-exec-only').checked = Boolean(divisionPolicy.workersExecuteOnlyNoNextPlan);
+        $('div-require-precheck').checked = Boolean(divisionPolicy.requirePrecheckBeforeExecute);
+        $('div-ag-directive').value = divisionPolicy.antigravityDirective ?? '';
+        $('div-custom-instructions').value = divisionPolicy.customInstructions ?? '';
+
+        for (const [key] of ROLE_FIELDS) {
+          const sel = $('div-role-' + key);
+          if (sel && divisionPolicy.taskRoles?.[key]) sel.value = divisionPolicy.taskRoles[key];
+        }
+        for (const worker of ['codex', 'dsh']) {
+          const wc = divisionPolicy.workers?.[worker];
+          if (!wc) continue;
+          for (const mode of WORKER_TASK_MODES) {
+            const cb = $('div-' + worker + '-mode-' + mode);
+            if (cb) cb.checked = Array.isArray(wc.allowedModes) && wc.allowedModes.includes(mode);
+          }
+          $('div-' + worker + '-model').value = wc.defaultModel ?? '';
+          $('div-' + worker + '-forbidden').value = Array.isArray(wc.forbiddenPaths) ? wc.forbiddenPaths.join(', ') : '';
+          $('div-' + worker + '-directive').value = wc.roleDirective ?? '';
+        }
+      }
+
+      for (const preset of divisionPresets) {
+        const active = divisionPolicy?.presetId === preset.id;
+        const btn = node('button', null, 'mode-card' + (active ? ' is-active' : ''));
+        btn.type = 'button';
+        btn.disabled = busy;
+        const head = node('div', null, 'caption');
+        head.append(node('h3', preset.name));
+        const tag = node('span', active ? '当前使用' : '一键切换', 'badge');
+        if (active) tag.dataset.tone = 'good';
+        head.append(tag);
+        btn.append(head, node('p', preset.summary, 'muted small'), node('code', preset.id, 'muted small'));
+        btn.addEventListener('click', () => applyDivisionPreset(preset.id));
+        presetsGrid.append(btn);
+      }
+
+      if (divisionSyncedFiles.length) {
+        setNote($('division-synced-note'), '已自动同步 AGENTS.md：' + divisionSyncedFiles.join(' · '));
+      } else {
+        setNote($('division-synced-note'), '');
+      }
+    }
+
+    async function refreshDivisionPolicy() {
+      if (launcherMode && !launcherStatus?.hubRunning) {
+        renderDivisionPolicyView();
+        return;
+      }
+      try {
+        const res = await requestJson('/api/division-policy');
+        divisionPolicy = res.policy;
+        divisionPresets = res.presets ?? [];
+        divisionSyncedFiles = res.syncedAgentsFiles ?? [];
+        renderDivisionPolicyView();
+      } catch (error) {
+        showFeedback($('division-feedback'), '读取分工策略失败 · ' + error.message, true);
+      }
+    }
+
+    async function applyDivisionPreset(presetId) {
+      if (pendingActions.has('division-policy')) return;
+      pendingActions.add('division-policy');
+      renderDivisionPolicyView();
+      showFeedback($('division-feedback'), '正在切换分工预设并同步 AGENTS.md…', false);
+      try {
+        const res = await post('/api/division-policy', { presetId });
+        divisionPolicy = res.policy;
+        divisionSyncedFiles = res.syncedAgentsFiles ?? [];
+        showFeedback($('division-feedback'), '已切换为「' + divisionPolicy.name + '」并热生效。', false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('division-feedback'), '切换失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete('division-policy');
+        renderDivisionPolicyView();
+      }
+    }
+
+    $('division-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      if (pendingActions.has('division-policy')) return;
+      const taskRoles = {};
+      for (const [key] of ROLE_FIELDS) taskRoles[key] = $('div-role-' + key).value;
+
+      const parsePaths = raw => raw.split(/[\n,]+/).map(s => s.trim()).filter(Boolean);
+      const readWorker = worker => {
+        const allowedModes = WORKER_TASK_MODES.filter(m => $('div-' + worker + '-mode-' + m)?.checked);
+        const modelRaw = $('div-' + worker + '-model').value.trim();
+        return {
+          allowedModes,
+          defaultModel: modelRaw || null,
+          forbiddenPaths: parsePaths($('div-' + worker + '-forbidden').value),
+          roleDirective: $('div-' + worker + '-directive').value.trim()
+        };
+      };
+
+      const payload = {
+        name: $('div-name').value.trim() || '自定义分工',
+        summary: $('div-summary').value.trim(),
+        workersExecuteOnlyNoNextPlan: $('div-exec-only').checked,
+        requirePrecheckBeforeExecute: $('div-require-precheck').checked,
+        antigravityDirective: $('div-ag-directive').value.trim(),
+        customInstructions: $('div-custom-instructions').value.trim(),
+        taskRoles,
+        workers: { codex: readWorker('codex'), dsh: readWorker('dsh') }
+      };
+
+      pendingActions.add('division-policy');
+      renderDivisionPolicyView();
+      showFeedback($('division-feedback'), '正在保存分工配置并同步 AGENTS.md…', false);
+      try {
+        const res = await post('/api/division-policy', payload);
+        divisionPolicy = res.policy;
+        divisionSyncedFiles = res.syncedAgentsFiles ?? [];
+        showFeedback($('division-feedback'), '已保存分工「' + divisionPolicy.name + '」，MCP 与 Worker Prompt 已立即生效。', false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('division-feedback'), '保存失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete('division-policy');
+        renderDivisionPolicyView();
+      }
+    });
+    $('collab-mode-pill').addEventListener('click', () => showView('modes'));
+
+    $('toggle-composer').addEventListener('click', () => {
+      syncComposerProjects();
+      syncComposerWorkers();
+      $('composer-card').hidden = !$('composer-card').hidden;
+      if (!$('composer-card').hidden) $('new-task-prompt').focus();
+    });
+    $('close-composer').addEventListener('click', () => { $('composer-card').hidden = true; });
+
+    $('composer-card').addEventListener('submit', async event => {
+      event.preventDefault();
+      const projectId = $('new-task-project').value;
+      const mode = $('new-task-mode').value;
+      const prompt = $('new-task-prompt').value.trim();
+      const worker = $('new-task-worker').value || undefined;
+      const model = $('new-task-model').value.trim() || undefined;
+      if (!projectId || !prompt) {
+        showFeedback($('composer-feedback'), '请先选择项目并填写任务指令。', true);
+        return;
+      }
+      $('submit-task-btn').disabled = true;
+      showFeedback($('composer-feedback'), '正在派发任务…', false);
+      try {
+        const res = await post('/api/tasks', {
+          projectId, mode, prompt,
+          ...(worker ? { worker } : {}),
+          ...(model ? { model } : {})
+        });
+        $('new-task-prompt').value = '';
+        showFeedback($('composer-feedback'), '任务已派发：' + res.task.id, false);
+        $('composer-card').hidden = true;
+        await refreshTasks(false);
+        selectTask(res.task.id);
+      } catch (error) {
+        showFeedback($('composer-feedback'), '派发失败 · ' + error.message, true);
+      } finally {
+        $('submit-task-btn').disabled = false;
+      }
+    });
+
+    function renderModesView() {
+      const state = collabModeState;
+      const meta = state ? (MODE_META[state.mode] ?? { title: state.mode }) : null;
+      $('mode-active-badge').textContent = meta ? ('当前：' + meta.title) : '当前：—';
+
+      const summaryGrid = $('mode-summary-grid');
+      summaryGrid.replaceChildren();
+      if (state) {
+        summaryGrid.append(
+          envBox('当前协作模式', state.mode, 'live'),
+          envBox('默认执行引擎', state.defaultWorker.toUpperCase()),
+          envBox('Codex 允许接单', state.codexAllowed ? '允许' : '已禁用', state.codexAllowed ? 'good' : 'warn'),
+          envBox('DSH 允许接单', state.dshAllowed ? '允许' : '已禁用', state.dshAllowed ? 'good' : 'warn'),
+          envBox('最近切换时间', formatTime(state.updatedAt))
+        );
+      }
+
+      const grid = $('mode-cards-grid');
+      grid.replaceChildren();
+      const list = collabModesList.length ? collabModesList : Object.keys(MODE_META).map(id => ({
+        id, available: true
+      }));
+      for (const item of list) {
+        const info = MODE_META[item.id] ?? { title: item.label ?? item.id, desc: item.description ?? '' };
+        const active = state?.mode === item.id;
+        const btn = node('button', null, 'mode-card' + (active ? ' is-active' : ''));
+        btn.type = 'button';
+        btn.disabled = !item.available || pendingActions.has('collab-mode');
+        const head = node('div', null, 'caption');
+        head.append(node('h3', info.title));
+        const tag = node('span', active ? '已启用' : (item.available ? '点击切换' : '引擎未启用'), 'badge');
+        if (active) tag.dataset.tone = 'good';
+        head.append(tag);
+        btn.append(head, node('p', info.desc, 'muted small'), node('code', item.id, 'muted small'));
+        btn.addEventListener('click', () => switchCollabMode(item.id));
+        grid.append(btn);
+      }
+      renderRemoteGatewayCard();
+    }
+
+    function renderRemoteGatewayCard() {
+      const grid = $('remote-info-grid');
+      grid.replaceChildren();
+      const enabled = Boolean(latestHealth?.remoteEnabled);
+      const tokens = latestHealth?.activeOAuthTokensCount ?? 0;
+      grid.append(
+        envBox('Remote Gateway (3790)', enabled ? '已启用' : '未启用', enabled ? 'good' : 'idle'),
+        envBox('公网入口 URL', latestHealth?.remotePublicUrl ?? '未配置'),
+        envBox('活跃 OAuth Token', String(tokens), tokens > 0 ? 'warn' : 'idle')
+      );
+      $('revoke-oauth-btn').disabled = pendingActions.has('oauth-revoke');
+    }
+
+    async function refreshCollabModes() {
+      if (launcherMode && !launcherStatus?.hubRunning) {
+        collabModeState = null;
+        collabModesList = Object.keys(MODE_META).map(id => ({ id, available: true }));
+        showFeedback($('mode-feedback'), 'Hub 尚未启动：点击任意模式卡片将直接以该模式一键启动 Collab Hub。', false);
+        renderModesView();
+        return;
+      }
+      try {
+        const res = await requestJson('/api/collab-mode');
+        collabModeState = res.collabMode;
+        collabModesList = res.modes ?? [];
+        updateCollabModePill();
+        syncComposerWorkers();
+        renderModesView();
+      } catch (error) {
+        showFeedback($('mode-feedback'), '读取协作模式失败 · ' + error.message, true);
+      }
+    }
+
+    async function switchCollabMode(mode) {
+      if (launcherMode && !launcherStatus?.hubRunning) {
+        desiredCollabMode = mode;
+        updateCollabModePill();
+        await runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: mode });
+        return;
+      }
+      if (pendingActions.has('collab-mode')) return;
+      pendingActions.add('collab-mode');
+      showFeedback($('mode-feedback'), '正在切换协作模式…', false);
+      renderModesView();
+      try {
+        const res = await post('/api/collab-mode', { mode });
+        collabModeState = res.collabMode;
+        updateCollabModePill();
+        syncComposerWorkers();
+        showFeedback($('mode-feedback'), '已切换为「' + (MODE_META[mode]?.title ?? mode) + '」。', false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('mode-feedback'), '切换失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete('collab-mode');
+        renderModesView();
+      }
+    }
+
+    $('revoke-oauth-btn').addEventListener('click', async () => {
+      if (pendingActions.has('oauth-revoke')) return;
+      pendingActions.add('oauth-revoke');
+      renderRemoteGatewayCard();
+      try {
+        const res = await post('/api/oauth/revoke-all', {});
+        showFeedback($('remote-feedback'), '已吊销 ' + (res.revoked ?? 0) + ' 个远端 OAuth Token。', false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('remote-feedback'), '吊销失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete('oauth-revoke');
+        renderRemoteGatewayCard();
+      }
+    });
+
+    function renderWorkersControl() {
+      const grid = $('workers-control-grid');
+      grid.replaceChildren();
+      const workers = [
+        {
+          id: 'codex',
+          title: 'OpenAI Codex (app-server)',
+          enabled: latestHealth?.workers?.codex?.enabled !== false,
+          running: Boolean(latestHealth?.codexRunning),
+          allowed: collabModeState ? collabModeState.codexAllowed : true,
+          detail: '传输：' + (latestHealth?.transport ?? '—') + (latestHealth?.wsUrl ? (' · ' + latestHealth.wsUrl) : '')
+        },
+        {
+          id: 'dsh',
+          title: 'DeepSeek Harness (DSH ACP)',
+          enabled: latestHealth?.workers?.dsh?.enabled !== false,
+          running: Boolean(latestHealth?.dshRunning),
+          allowed: collabModeState ? collabModeState.dshAllowed : true,
+          detail: 'Profile：' + (latestEnv?.dsh?.profile ?? 'acp') + ' · 可执行文件：' +
+            (latestEnv ? (latestEnv.dsh.found ? '已就绪' : '未检测到') : '检测中')
+        }
+      ];
+
+      const hubStopped = launcherMode && !launcherStatus?.hubRunning;
+      for (const w of workers) {
+        const card = node('article', null, 'worker-card');
+        const head = node('div', null, 'caption');
+        head.append(node('h3', w.title));
+        const status = node('span', hubStopped ? '等待 Hub 启动' : (!w.enabled ? '已禁用' : (w.running ? '运行中' : '待机 / 已停止')), 'indicator');
+        status.dataset.tone = hubStopped ? 'idle' : (!w.enabled ? 'idle' : (w.running ? 'good' : 'warn'));
+        head.append(status);
+
+        const sub = node('p', w.detail + (w.allowed ? '' : ' · 当前协作模式禁止派发'), 'muted small wrap');
+        const actions = node('div', null, 'actions');
+        const busy = pendingActions.has('worker:' + w.id);
+        for (const [act, label, cls] of [['start', '一键启动', 'primary'], ['restart', '重启', ''], ['stop', '停止', 'danger']]) {
+          const btn = node('button', label, cls);
+          btn.type = 'button';
+          btn.disabled = hubStopped || !w.enabled || busy || (act === 'stop' && !w.running);
+          btn.addEventListener('click', () => triggerWorkerAction(w.id, act));
+          actions.append(btn);
+        }
+        card.append(head, sub, actions);
+        grid.append(card);
+      }
+      $('launch-all-workers').disabled = hubStopped || pendingActions.has('worker:all');
+    }
+
+    async function triggerWorkerAction(worker, action) {
+      const key = 'worker:' + worker;
+      if (pendingActions.has(key)) return;
+      pendingActions.add(key);
+      renderWorkersControl();
+      showFeedback($('launch-feedback'), '正在对 ' + worker.toUpperCase() + ' 执行 ' + action + '…', false);
+      try {
+        const res = await post('/api/workers/' + encodeURIComponent(worker) + '/' + encodeURIComponent(action), {});
+        if (res.health) latestHealth = { ...latestHealth, ...res.health };
+        showFeedback($('launch-feedback'), worker.toUpperCase() + ' ' + action + ' 完成（running=' + Boolean(res.result?.running) + '）。', false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('launch-feedback'), worker.toUpperCase() + ' ' + action + ' 失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete(key);
+        renderWorkersControl();
+      }
+    }
+
+    $('launch-all-workers').addEventListener('click', async () => {
+      if (pendingActions.has('worker:all')) return;
+      pendingActions.add('worker:all');
+      renderWorkersControl();
+      const targets = [];
+      if (!collabModeState || collabModeState.codexAllowed) targets.push('codex');
+      if ((!collabModeState || collabModeState.dshAllowed) && latestHealth?.workers?.dsh?.enabled !== false) targets.push('dsh');
+      showFeedback($('launch-feedback'), '正在一键预热：' + targets.map(t => t.toUpperCase()).join(' + ') + '…', false);
+      const errors = [];
+      for (const w of targets) {
+        try {
+          await post('/api/workers/' + w + '/start', {});
+        } catch (error) {
+          errors.push(w.toUpperCase() + ': ' + error.message);
+        }
+      }
+      pendingActions.delete('worker:all');
+      if (errors.length) showFeedback($('launch-feedback'), '部分启动失败 · ' + errors.join(' | '), true);
+      else showFeedback($('launch-feedback'), '已一键启动：' + targets.map(t => t.toUpperCase()).join(' + ') + '。', false);
+      refreshDashboard();
+      renderWorkersControl();
+    });
+    $('refresh-launch-btn').addEventListener('click', () => { refreshDashboard(); refreshEnvSnapshot(); });
+
+    function renderColdStartCard() {
+      const box = $('cold-start-commands');
+      box.replaceChildren();
+      const root = latestEnv?.hubRoot ?? '.';
+      const items = [
+        ['命令行启动前端控制界面（推荐）', 'npm run frontend'],
+        ['命令行启动前端并自动打开浏览器', 'npm run frontend:open'],
+        ['双击桌面直接拉起 Hub 工作台', root + '\\start-workbench.bat'],
+        ['Local MCP 接入地址', (launcherStatus?.hubUrl ?? location.origin) + '/mcp/local']
+      ];
+      for (const [label, cmd] of items) {
+        const row = node('div', null, 'cmd-box');
+        const left = node('div', null, 'project-row-main');
+        left.append(node('span', label, 'muted small'), node('code', cmd));
+        const btn = node('button', '复制', 'small');
+        btn.type = 'button';
+        btn.addEventListener('click', () => copyCommandText(cmd, $('launch-feedback'), label));
+        row.append(left, btn);
+        box.append(row);
+      }
+    }
+
+    function renderEnvSnapshot() {
+      const env = latestEnv;
+      const grid = $('env-snapshot-grid');
+      grid.replaceChildren();
+      if (!env) {
+        grid.append(envBox('状态', '正在检测环境…'));
+        return;
+      }
+      grid.append(
+        envBox('Node.js / 平台', env.nodeVersion + ' · ' + env.platform, 'good'),
+        envBox('node_modules 依赖', env.hasNodeModules ? '已安装' : '缺失（需 npm install）', env.hasNodeModules ? 'good' : 'bad'),
+        envBox('dist 编译产物', env.hasDistBuild ? '已构建' : '缺失（需 npm run build）', env.hasDistBuild ? 'good' : 'warn'),
+        envBox('DSH 运行时', env.dsh.found ? ('已检测到 (' + env.dsh.profile + ')') : '未找到可执行文件', env.dsh.found ? 'good' : 'warn'),
+        envBox('Codex 传输', env.codexTransport),
+        envBox('Hub 根目录', env.hubRoot),
+        envBox('配置文件', env.configPath ?? '默认内存配置'),
+        envBox('DSH 可执行路径', env.dsh.command ?? '—')
+      );
+
+      const bar = $('npm-actions-bar');
+      bar.replaceChildren();
+      const isRunning = Boolean(env.runningOp) || pendingActions.has('npm-op');
+      $('npm-running-badge').textContent = env.runningOp ? ('执行中：' + env.runningOp) : (pendingActions.has('npm-op') ? '执行中…' : '空闲');
+      $('npm-running-badge').dataset.tone = isRunning ? 'live' : 'idle';
+
+      for (const action of env.allowedNpmActions ?? []) {
+        const btn = node('button', NPM_ACTION_LABELS[action] ?? action, action === 'build' || action === 'setup:local' ? 'primary' : '');
+        btn.type = 'button';
+        btn.disabled = isRunning;
+        btn.addEventListener('click', () => runNpmAction(action));
+        bar.append(btn);
+      }
+
+      if (env.lastOp) renderNpmResult(env.lastOp);
+    }
+
+    function renderNpmResult(op) {
+      $('npm-output-meta').textContent =
+        '命令：' + op.action + ' · ' + (op.ok ? '成功' : '失败') +
+        ' (exit=' + String(op.exitCode) + ', ' + op.durationMs + 'ms · ' + formatTime(op.finishedAt) + ')';
+      $('npm-output-log').textContent = op.output || '（无输出）';
+      $('copy-npm-output').disabled = !op.output;
+    }
+
+    async function refreshEnvSnapshot() {
+      const endpoint = launcherMode ? '/launcher/env' : '/api/env';
+      try {
+        latestEnv = await requestJson(endpoint);
+        if (activeView === 'npm') renderEnvSnapshot();
+        if (activeView === 'launch') { renderWorkersControl(); renderColdStartCard(); }
+      } catch (error) {
+        $('npm-output-meta').textContent = '读取环境失败 · ' + error.message;
+      }
+    }
+
+    async function runNpmAction(action) {
+      if (pendingActions.has('npm-op')) return;
+      pendingActions.add('npm-op');
+      renderEnvSnapshot();
+      $('npm-output-meta').textContent = '正在运行 npm ' + action + '…（请稍候，最长 120 秒）';
+      $('npm-output-log').textContent = 'Running ' + action + '...';
+      const endpoint = launcherMode ? '/launcher/ops/npm' : '/api/ops/npm';
+      try {
+        const res = await post(endpoint, { action });
+        if (res.result) renderNpmResult(res.result);
+      } catch (error) {
+        $('npm-output-meta').textContent = '执行失败 · ' + error.message;
+      } finally {
+        pendingActions.delete('npm-op');
+        await refreshEnvSnapshot();
+      }
+    }
+
+    $('refresh-env-btn').addEventListener('click', () => refreshEnvSnapshot());
+    $('copy-npm-output').addEventListener('click', async () => {
+      const text = $('npm-output-log').textContent;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        $('npm-output-meta').textContent = '已复制终端输出到剪贴板。';
+      } catch {
+        $('npm-output-meta').textContent = '复制失败，请手动选中终端文本复制。';
+      }
+    });
+
+    function renderProjectsManager() {
+      const list = $('projects-manage-list');
+      list.replaceChildren();
+      $('projects-manage-count').textContent = projectRecords.length + ' 个项目';
+      if (!projectRecords.length) {
+        list.append(node('p', '当前尚未注册项目。请在下方表单添加本机项目目录。', 'muted small'));
+        return;
+      }
+      for (const proj of projectRecords) {
+        const row = node('div', null, 'project-row');
+        const main = node('div', null, 'project-row-main');
+        const top = node('div', null, 'task-meta');
+        top.append(node('strong', proj.name), node('code', proj.id, 'muted small'), node('span', proj.permissionMode, 'badge'));
+        main.append(top, node('code', proj.rootPath, 'muted small'));
+        if (proj.description) main.append(node('span', proj.description, 'muted small'));
+        const delBtn = node('button', '移除', 'danger small');
+        delBtn.type = 'button';
+        delBtn.disabled = pendingActions.has('proj-del:' + proj.id);
+        delBtn.addEventListener('click', () => removeProject(proj.id));
+        row.append(main, delBtn);
+        list.append(row);
+      }
+    }
+
+    async function removeProject(projectId) {
+      const key = 'proj-del:' + projectId;
+      if (pendingActions.has(key)) return;
+      pendingActions.add(key);
+      renderProjectsManager();
+      try {
+        await requestJson('/api/projects/' + encodeURIComponent(projectId), {
+          method: 'DELETE',
+          headers: { 'X-Requested-With': 'ai-collab-hub-ui' }
+        });
+        showFeedback($('project-form-feedback'), '已移除项目：' + projectId, false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('project-form-feedback'), '移除失败 · ' + error.message, true);
+      } finally {
+        pendingActions.delete(key);
+        renderProjectsManager();
+      }
+    }
+
+    $('register-project-form').addEventListener('submit', async event => {
+      event.preventDefault();
+      const id = $('proj-id').value.trim();
+      const name = $('proj-name').value.trim();
+      const rootPath = $('proj-root').value.trim();
+      const permissionMode = $('proj-mode').value;
+      const description = $('proj-desc').value.trim() || undefined;
+      $('register-project-btn').disabled = true;
+      showFeedback($('project-form-feedback'), '正在校验路径并保存…', false);
+      try {
+        const res = await post('/api/projects', {
+          id, name, rootPath, permissionMode,
+          ...(description ? { description } : {})
+        });
+        $('proj-id').value = '';
+        $('proj-name').value = '';
+        $('proj-root').value = '';
+        $('proj-desc').value = '';
+        showFeedback($('project-form-feedback'), (res.created ? '已新增' : '已更新') + '项目：' + res.project.id, false);
+        refreshDashboard();
+      } catch (error) {
+        showFeedback($('project-form-feedback'), '保存失败 · ' + error.message, true);
+      } finally {
+        $('register-project-btn').disabled = false;
+      }
     });
 
     updateTokenLabel();

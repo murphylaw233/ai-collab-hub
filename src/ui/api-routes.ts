@@ -3,8 +3,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { ApprovalDecision, IFileSandbox, IOAuthServer, TaskStatus } from '../types.js';
+import { z } from 'zod';
+import { ProjectConfigSchema, removeProjectFromConfigFile, upsertProjectInConfigFile, validateProjectRootForRegistration } from '../config.js';
+import type { ApprovalDecision, AutoApproveScope, CollabMode, IFileSandbox, IOAuthServer, IOpsRunner, ITaskStore, TaskStatus, WorkerKind } from '../types.js';
+import { ALLOWED_NPM_ACTIONS } from './ops-runner.js';
 import type { TaskManager } from '../orchestrator/task-manager.js';
+import { DivisionPolicyUpdateSchema } from '../policy/division-policy.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -109,12 +113,31 @@ const VALID_DECISIONS = new Set<ApprovalDecision>([
   'cancel',
 ]);
 
+const collabModeSchema = z.enum(['codex_only', 'dsh_only', 'dual', 'remote_hybrid']);
+const modeDescriptions: Record<CollabMode, [string, string]> = {
+  codex_only: ['Codex only', 'Send new tasks to Codex.'],
+  dsh_only: ['DSH only', 'Send new tasks to DSH.'],
+  dual: ['Dual worker', 'Use either worker. New tasks default to Codex.'],
+  remote_hybrid: ['Remote hybrid', 'Default to Codex with optional DSH. Remote access follows Hub configuration.'],
+};
+const taskSubmissionSchema = z.object({
+  projectId: z.string().trim().min(1),
+  mode: z.enum(['precheck', 'readonly_research', 'execute']),
+  prompt: z.string().trim().min(1),
+  worker: z.enum(['codex', 'dsh']).optional(),
+  model: z.string().trim().min(1).optional(),
+  idempotencyKey: z.string().trim().min(1).optional(),
+});
+
 export interface UiApiRoutesOptions {
   boundHost: string;
   localToken: string;
   requireUiToken: boolean;
   taskManager: TaskManager;
   sandbox: IFileSandbox;
+  store?: ITaskStore;
+  configPath?: string;
+  opsRunner?: IOpsRunner;
   oauthServer?: IOAuthServer;
   remoteInfo?: {
     enabled: boolean;
@@ -167,13 +190,104 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
       }
     }
 
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'DELETE') {
       const xrw = req.headers['x-requested-with'];
       const xrwValue = Array.isArray(xrw) ? xrw[0] : xrw;
       if (xrwValue !== 'ai-collab-hub-ui') {
         writeJson(res, 403, { error: 'Forbidden: missing X-Requested-With: ai-collab-hub-ui' });
         return true;
       }
+    }
+
+    const workerAction = /^\/api\/workers\/([^/]+)\/([^/]+)$/.exec(pathname);
+    const projectRemoval = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+    const workbenchRequest = (method === 'GET' && ['/api/collab-mode', '/api/division-policy', '/api/env'].includes(pathname))
+      || (method === 'POST' && (workerAction || ['/api/collab-mode', '/api/division-policy', '/api/projects', '/api/tasks', '/api/ops/npm'].includes(pathname)))
+      || (method === 'DELETE' && projectRemoval);
+    if (workbenchRequest) {
+      // Even a custom wildcard bind must keep Workbench controls on the local machine.
+      const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+      if (req.socket.localPort === 3790 || !(peer === '::1' || peer?.startsWith('127.'))
+        || !isAllowedLocalHostHeader(req.headers.host, '127.0.0.1')) {
+        writeJson(res, 403, { error: 'Workbench requires the local loopback listener' });
+        return true;
+      }
+      const { taskManager, sandbox, configPath, store, opsRunner } = options;
+      const actor = 'desktop-ui';
+      let errorStatus = 500;
+      try {
+        if (method === 'GET' && pathname === '/api/division-policy') {
+          writeJson(res, 200, { policy: taskManager.getDivisionPolicy(), presets: taskManager.listDivisionPresets(),
+            syncedAgentsFiles: taskManager.getSyncedAgentsFiles() });
+        } else if (method === 'GET' && pathname === '/api/collab-mode') {
+          const modes = collabModeSchema.options.map(id => ({
+            id, label: modeDescriptions[id][0], description: modeDescriptions[id][1],
+            available: (id !== 'dual' && id !== 'dsh_only') || taskManager.hasWorker('dsh'),
+          }));
+          writeJson(res, 200, { collabMode: taskManager.getCollabModeState(), modes });
+        } else if (pathname === '/api/env') {
+          if (!opsRunner) throw new Error('Operations runner unavailable');
+          writeJson(res, 200, opsRunner.getEnvSnapshot());
+        } else if (method === 'DELETE' && projectRemoval) {
+          errorStatus = 400;
+          const projectId = ProjectConfigSchema.shape.id.parse(decodeURIComponent(projectRemoval[1]));
+          if (taskManager.hasActiveTasks({ projectId })) {
+            writeJson(res, 409, { error: `Project "${projectId}" has active tasks` });
+            return true;
+          }
+          errorStatus = 500;
+          const fromConfig = configPath ? removeProjectFromConfigFile(configPath, projectId) : false;
+          const removed = sandbox.removeProject(projectId) || fromConfig;
+          store?.appendAuditLog({ action: 'project_removed', origin: 'system', actor, projectId, detail: { removed } });
+          writeJson(res, 200, { ok: true, removed, projectId });
+        } else {
+          errorStatus = 400;
+          const body = await readJsonBody(req);
+          if (pathname === '/api/division-policy') {
+            const update = DivisionPolicyUpdateSchema.parse(body);
+            errorStatus = 500;
+            writeJson(res, 200, { ok: true, ...taskManager.setDivisionPolicy(update, actor) });
+          } else if (pathname === '/api/collab-mode') {
+            const mode = collabModeSchema.parse(body.mode);
+            errorStatus = 409;
+            writeJson(res, 200, { ok: true, collabMode: taskManager.setCollabMode(mode, actor) });
+          } else if (workerAction) {
+            const worker = z.enum(['codex', 'dsh']).parse(workerAction[1]);
+            const action = z.enum(['start', 'stop', 'restart']).parse(workerAction[2]);
+            const methodName = { start: 'startWorker', stop: 'stopWorker', restart: 'restartWorker' } as const;
+            errorStatus = 409;
+            const result = await taskManager[methodName[action]](worker, actor);
+            writeJson(res, 200, { ok: true, result, health: taskManager.getHealthSummary() });
+          } else if (pathname === '/api/tasks') {
+            const input = taskSubmissionSchema.parse(body);
+            const worker = input.worker ?? taskManager.getCollabModeState().defaultWorker;
+            errorStatus = 409;
+            const result = taskManager.submitTask({ ...input, worker, origin: 'antigravity' });
+            writeJson(res, 201, { ok: true, ...result });
+          } else if (pathname === '/api/projects') {
+            const project = ProjectConfigSchema.parse(body);
+            project.rootPath = validateProjectRootForRegistration(project.rootPath);
+            const exists = sandbox.listProjects().some(p => p.id === project.id);
+            errorStatus = 500;
+            const created = configPath ? upsertProjectInConfigFile(configPath, project, true).created : !exists;
+            const registered = sandbox.upsertProject(project);
+            const persisted = Boolean(configPath);
+            store?.appendAuditLog({ action: 'project_registered', origin: 'system', actor, projectId: project.id,
+              detail: { created, persisted, permissionMode: project.permissionMode } });
+            writeJson(res, 200, { ok: true, created, persisted, project: registered });
+          } else if (pathname === '/api/ops/npm') {
+            const action = z.enum(ALLOWED_NPM_ACTIONS).parse(body.action);
+            errorStatus = 500;
+            if (!opsRunner) throw new Error('Operations runner unavailable');
+            const result = await opsRunner.runNpmAction(action);
+            writeJson(res, 200, { ok: true, result });
+          }
+        }
+      } catch (err) {
+        const locked = err && typeof err === 'object' && 'code' in err && err.code === 'OP_RUNNING';
+        writeJson(res, locked ? 409 : errorStatus, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return true;
     }
 
     if (method === 'GET' && pathname === '/api/health') {
@@ -201,10 +315,17 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
         writeJson(res, 400, { error: `Invalid status filter: ${statusParam}` });
         return true;
       }
+      const workerParam = url.searchParams.get('worker');
+      const worker: WorkerKind | undefined =
+        workerParam === 'codex' || workerParam === 'dsh' ? workerParam : undefined;
+      if (workerParam && !worker) {
+        writeJson(res, 400, { error: `Invalid worker filter: ${workerParam}` });
+        return true;
+      }
       const projectId = url.searchParams.get('projectId') || undefined;
       const limit = parseIntParam(url.searchParams.get('limit'), 50, 1, 200);
       const offset = parseIntParam(url.searchParams.get('offset'), 0, 0, 100_000);
-      const tasks = options.taskManager.listTasks({ status, projectId, limit, offset });
+      const tasks = options.taskManager.listTasks({ worker, status, projectId, limit, offset });
       writeJson(res, 200, { tasks });
       return true;
     }
@@ -324,6 +445,47 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
         const msg = err instanceof Error ? err.message : String(err);
         const code = msg.includes('not found') ? 404 : 409;
         writeJson(res, code, { error: msg });
+      }
+      return true;
+    }
+
+    if (method === 'GET' && pathname === '/api/auto-approve') {
+      writeJson(res, 200, { autoApprove: options.taskManager.getAutoApproveState() });
+      return true;
+    }
+
+    if (method === 'POST' && pathname === '/api/auto-approve') {
+      try {
+        const body = await readJsonBody(req);
+        if (typeof body.enabled !== 'boolean') {
+          writeJson(res, 400, { error: 'Invalid enabled flag; expected boolean' });
+          return true;
+        }
+        if (body.enabled && body.confirmed !== true) {
+          writeJson(res, 400, {
+            error: 'Explicit secondary confirmation (confirmed: true) is required to enable auto-approval',
+          });
+          return true;
+        }
+        const rawScope = body.scope;
+        if (rawScope !== undefined && rawScope !== 'all' && rawScope !== 'codex' && rawScope !== 'dsh') {
+          writeJson(res, 400, { error: 'Invalid scope; expected all | codex | dsh' });
+          return true;
+        }
+        const result = options.taskManager.setAutoApprove({
+          enabled: body.enabled,
+          confirmed: body.confirmed === true,
+          scope: rawScope as AutoApproveScope | undefined,
+          approvePending: body.approvePending === true,
+          actor: 'desktop-ui',
+        });
+        writeJson(res, 200, {
+          ok: true,
+          autoApprove: result.state,
+          approvedPendingCount: result.approvedPendingCount,
+        });
+      } catch (err) {
+        writeJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       }
       return true;
     }

@@ -42,3 +42,13 @@ test('monitor copies the server resume command and offers all four L2 decisions'
     assert.match(html, new RegExp(`['"]${decision}['"]`));
   }
 });
+
+test('workbench exposes navigation views, mode switching, one-click launch, and npm ops hooks', () => {
+  const html = readUi();
+  for (const id of ['nav-workbench', 'nav-division', 'nav-modes', 'nav-launch', 'nav-npm', 'composer-card', 'launch-all-workers', 'npm-actions-bar', 'topbar-start-collab', 'hub-offline-hero', 'collab-hub-control-card', 'division-presets-grid', 'division-form']) {
+    assert.ok(html.includes(id), `missing workbench element #${id}`);
+  }
+  for (const endpoint of ['/api/collab-mode', '/api/division-policy', '/api/workers/', '/api/env', '/api/ops/npm', '/api/auto-approve', '/launcher/status', '/launcher/env', '/launcher/ops/npm', '/launcher/hub/']) {
+    assert.ok(html.includes(endpoint), `missing workbench endpoint ${endpoint}`);
+  }
+});
