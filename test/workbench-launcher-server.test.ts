@@ -289,3 +289,65 @@ test('failed automatic build is reported and releases the lock; rebuild runs bef
   assert.equal((await f.post('/launcher/hub/restart', { rebuild: true })).status, 200);
   assert.deepEqual(calls, ['build', 'build']);
 });
+
+test('launcher enforces X-Hub-Token on all /launcher/* routes when HUB_UI_REQUIRE_TOKEN=true', async t => {
+  const prevRequire = process.env.HUB_UI_REQUIRE_TOKEN;
+  process.env.HUB_UI_REQUIRE_TOKEN = 'true';
+  t.after(() => {
+    if (prevRequire === undefined) delete process.env.HUB_UI_REQUIRE_TOKEN;
+    else process.env.HUB_UI_REQUIRE_TOKEN = prevRequire;
+  });
+
+  const f = await fixture(t);
+  mkdirSync(join(f.root, 'config'), { recursive: true });
+  writeFileSync(join(f.root, 'config', 'hub.json'), JSON.stringify({ localToken: 'launcher-secret-token' }));
+
+  // Unauthenticated or wrong token -> 401
+  assert.equal((await fetch(f.url + '/launcher/status')).status, 401);
+  assert.equal((await fetch(f.url + '/launcher/env')).status, 401);
+  assert.equal(
+    (await fetch(f.url + '/launcher/status', { headers: { 'X-Hub-Token': 'wrong-token' } })).status,
+    401
+  );
+  assert.equal(
+    (
+      await fetch(f.url + '/launcher/ops/npm', {
+        method: 'POST',
+        headers: mutation,
+        body: JSON.stringify({ action: 'build' }),
+      })
+    ).status,
+    401
+  );
+  assert.equal(
+    (
+      await fetch(f.url + '/launcher/hub/start', {
+        method: 'POST',
+        headers: mutation,
+        body: JSON.stringify({}),
+      })
+    ).status,
+    401
+  );
+
+  // Valid token -> succeeds (status & env return 200)
+  const validHeaders = { ...mutation, 'X-Hub-Token': 'launcher-secret-token' };
+  assert.equal(
+    (await fetch(f.url + '/launcher/status', { headers: { 'X-Hub-Token': 'launcher-secret-token' } })).status,
+    200
+  );
+  assert.equal(
+    (await fetch(f.url + '/launcher/env', { headers: { 'X-Hub-Token': 'launcher-secret-token' } })).status,
+    200
+  );
+  assert.equal(
+    (
+      await fetch(f.url + '/launcher/ops/npm', {
+        method: 'POST',
+        headers: validHeaders,
+        body: JSON.stringify({ action: 'invalid' }),
+      })
+    ).status,
+    400
+  );
+});

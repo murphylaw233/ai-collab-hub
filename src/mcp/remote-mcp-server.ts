@@ -135,6 +135,7 @@ export interface RemoteMcpHandlerOptions {
   sandbox: IFileSandbox;
   store: ITaskStore;
   allowRemoteDocsWrite: boolean;
+  allowRemoteDsh?: boolean;
   getMonitorUrl: () => string;
 }
 
@@ -192,7 +193,7 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
     try {
       const monitorUrl = options.getMonitorUrl();
       registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'gemini_app', monitorUrl);
-      if (options.taskManager.hasWorker('dsh')) {
+      if (options.allowRemoteDsh && options.taskManager.hasWorker('dsh')) {
         registerDshTools(mcpServer, options.taskManager, 'gemini_app', monitorUrl);
       }
       registerFileSandboxTools(mcpServer, options.sandbox, options.store, 'gemini_app', options.allowRemoteDocsWrite);

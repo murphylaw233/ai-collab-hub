@@ -169,7 +169,7 @@ function spawnDshProcess(
 async function killDshProcess(session: AcpSession): Promise<void> {
   const { child } = session;
   if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-  if (session.usesCmd && process.platform === 'win32') {
+  if (process.platform === 'win32') {
     await new Promise<void>((resolveKill) => {
       const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
         stdio: 'ignore',
@@ -205,8 +205,11 @@ export class DshAcpClient implements ICodexRpcClient {
       return this.session.startup;
     }
 
+    const profile = (this.options.profile || 'acp').trim();
+    if (!/^[a-zA-Z0-9._-]+$/.test(profile)) {
+      return Promise.reject(new Error(`Invalid DSH profile "${profile}"; expected [a-zA-Z0-9._-]+`));
+    }
     const spec = resolveDshLaunch(this.options.binPath);
-    const profile = this.options.profile || 'acp';
     const child = spawnDshProcess(
       spec,
       ['--profile', profile],
@@ -505,16 +508,24 @@ export class DshAcpClient implements ICodexRpcClient {
       } catch {
         // ignore
       }
-      await Promise.race([
-        new Promise<void>((resolveExit) => {
-          if (session.child.exitCode !== null || session.child.signalCode !== null) {
-            resolveExit();
-            return;
-          }
-          session.child.once('exit', () => resolveExit());
-        }),
-        new Promise<void>((r) => setTimeout(r, SHUTDOWN_WAIT_MS)),
-      ]);
+      let waitTimer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          new Promise<void>((resolveExit) => {
+            if (session.child.exitCode !== null || session.child.signalCode !== null) {
+              resolveExit();
+              return;
+            }
+            session.child.once('exit', () => resolveExit());
+          }),
+          new Promise<void>((r) => {
+            waitTimer = setTimeout(r, SHUTDOWN_WAIT_MS);
+            waitTimer.unref?.();
+          }),
+        ]);
+      } finally {
+        if (waitTimer) clearTimeout(waitTimer);
+      }
       await killDshProcess(session);
       session.rlOut.close();
       session.rlErr.close();

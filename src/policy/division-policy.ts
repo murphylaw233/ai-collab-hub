@@ -12,15 +12,15 @@ const roles = z.strictObject({
 });
 const workerSchema = z.strictObject({
   allowedModes: z.array(z.enum(modes)),
-  roleDirective: z.string(),
-  forbiddenPaths: z.array(z.string().trim().min(1)),
-  defaultModel: z.string().trim().min(1).optional(),
+  roleDirective: z.string().max(2000),
+  forbiddenPaths: z.array(z.string().trim().min(1).max(260)).max(50),
+  defaultModel: z.string().trim().min(1).max(160).optional(),
 });
 const policySchema = z.strictObject({
-  presetId: z.enum([...ids, 'custom']), name: z.string().trim().min(1), summary: z.string(),
+  presetId: z.enum([...ids, 'custom']), name: z.string().trim().min(1).max(120), summary: z.string().max(500),
   workersExecuteOnlyNoNextPlan: z.boolean(), requirePrecheckBeforeExecute: z.boolean(),
-  antigravityDirective: z.string(), taskRoles: roles, workers: z.strictObject({ codex: workerSchema, dsh: workerSchema }),
-  customInstructions: z.string(), updatedAt: z.number().int().nonnegative(), updatedBy: z.string(),
+  antigravityDirective: z.string().max(2000), taskRoles: roles, workers: z.strictObject({ codex: workerSchema, dsh: workerSchema }),
+  customInstructions: z.string().max(2000), updatedAt: z.number().int().nonnegative(), updatedBy: z.string().max(120),
 });
 const workerUpdate = workerSchema.partial().extend({ defaultModel: workerSchema.shape.defaultModel.nullable() });
 export const DivisionPolicyUpdateSchema = policySchema.extend({
@@ -86,7 +86,7 @@ function readExisting(path: string): string | null {
 export function loadDivisionPolicy(policyPath?: string): DivisionPolicy {
   const data = policyPath ? readExisting(policyPath) : null;
   if (data !== null) return policySchema.parse(JSON.parse(data));
-  return { ...structuredClone(presets[1].policy), updatedAt: Date.now(), updatedBy: 'system' };
+  return { ...structuredClone(presets[2].policy), updatedAt: Date.now(), updatedBy: 'system' };
 }
 
 function atomicWrite(path: string, content: string): void {
@@ -116,7 +116,7 @@ function agentsText(policy: DivisionPolicy, original: string, path: string): str
     policy.requirePrecheckBeforeExecute && 'Antigravity must complete the assigned precheck before dispatching execute.',
     policy.customInstructions, policy.workersExecuteOnlyNoNextPlan && executionRule,
   ];
-  const body = lines.filter(Boolean).join('\n').replaceAll('<!--', '&lt;!--').replace(/\r?\n/g, eol);
+  const body = lines.filter(Boolean).join('\n').replaceAll('<!--', '&lt;!--').replaceAll('-->', '--&gt;').replace(/\r?\n/g, eol);
   const block = [begin, body, end].join(eol);
   const start = original.indexOf(begin);
   const finish = original.indexOf(end);
@@ -144,7 +144,13 @@ function publishPolicy(policy: DivisionPolicy, paths: string[], policyPath?: str
     }
     if (policyPath) saveDivisionPolicy(policyPath, policy);
   } catch (error) {
-    for (const file of changed.reverse()) atomicWrite(file.path, file.original);
+    for (const file of changed.reverse()) {
+      try {
+        atomicWrite(file.path, file.original);
+      } catch {
+        // Best-effort rollback so remaining files can still be restored and original error surfaces.
+      }
+    }
     throw error;
   }
   return files.map(file => file.path);

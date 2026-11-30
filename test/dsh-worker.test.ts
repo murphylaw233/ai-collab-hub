@@ -592,3 +592,152 @@ test('Dual-worker Hub supports dsh_* MCP tools, L2 approval, shared write lock, 
   assert.equal(health.dshRunning, true);
   assert.equal(health.workers.dsh.enabled, true);
 });
+
+test('DSH read_only bucket denies permission requests, accept never escalates to allow_always, and followup enforces collabMode', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'hub-dsh-sec-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'README.md'), '# Demo\n', 'utf8');
+
+  const dshClients: MockDshAcpClient[] = [];
+  const dshAdapter = new DshAdapter(
+    { enabled: true, profile: 'acp', defaultSandbox: 'workspace-write' },
+    (opts) => {
+      const client = new MockDshAcpClient(opts.permissionMode);
+      dshClients.push(client);
+      return client;
+    }
+  );
+  const config: HubConfig = {
+    host: '127.0.0.1',
+    port: 0,
+    localToken: 'test-dsh-sec-token-123456',
+    localTokenGenerated: false,
+    dbPath: ':memory:',
+    projects: [{ id: 'demo', name: 'Demo', rootPath: dir, permissionMode: 'codex_work', docsSubdir: 'docs' }],
+    codex: {
+      transport: 'stdio',
+      wsPort: 0,
+      defaultApprovalPolicy: 'on-request',
+      defaultSandbox: 'workspace-write',
+      ephemeralThreads: false,
+    },
+    dsh: { enabled: true, profile: 'acp', defaultSandbox: 'workspace-write' },
+    guardrails: {
+      idempotencyCooldownMs: 0,
+      maxTaskDurationMs: 30_000,
+      maxFollowupTurns: 4,
+      maxConsecutiveErrors: 3,
+      maxCommandOutputBytes: 65_536,
+      deltaFlushIntervalMs: 25,
+    },
+    remote: {
+      enabled: false,
+      host: '127.0.0.1',
+      port: 3790,
+      allowedRedirectUriPrefixes: [],
+      accessTokenTtlSec: 3600,
+      refreshTokenTtlSec: 86400,
+      maxStateLength: 16384,
+      allowRemoteDocsWrite: false,
+    },
+  };
+
+  const hub = createHubServer({
+    config,
+    rpcClient: new MockCodexRpcClient(),
+    dshAdapter,
+  });
+  await hub.start();
+  t.after(() => hub.stop());
+
+  // 1. Enable auto-approve and run a readonly_research task that attempts REQUIRE_APPROVAL
+  hub.taskManager.setAutoApprove({ enabled: true, confirmed: true, scope: 'all', actor: 'desktop-ui' });
+  const roSub = hub.taskManager.submitTask({
+    worker: 'dsh',
+    origin: 'antigravity',
+    projectId: 'demo',
+    mode: 'readonly_research',
+    prompt: 'REQUIRE_APPROVAL while read_only',
+  });
+  const roWait = await hub.taskManager.waitTask(roSub.task.id, 5000);
+  // read_only bucket immediately rejects permission instead of entering WAITING_APPROVAL or approving
+  assert.notEqual(roWait.task.status, 'WAITING_APPROVAL');
+  const roClient = dshClients.find((c) => c.permissionMode === 'read-only');
+  assert.ok(roClient);
+  assert.deepEqual(roClient.approvalReplies[0]?.result, {
+    outcome: { outcome: 'selected', optionId: 'reject-once' },
+  });
+  assert.ok(hub.taskManager.getTaskEvents(roSub.task.id).some((ev) => ev.type === 'warning'));
+
+  // 2. followupTask enforces collabModeState
+  hub.taskManager.setCollabMode('codex_only', 'desktop-ui');
+  assert.throws(
+    () =>
+      hub.taskManager.followupTask({
+        origin: 'antigravity',
+        taskId: roSub.task.id,
+        prompt: 'Should fail in codex_only',
+      }),
+    /disallowed in collaboration mode/
+  );
+
+  // 3. Direct DshAdapter.replyApproval('accept') does NOT silently escalate to allow_always
+  const replies: unknown[] = [];
+  let reqHandler: ((req: IncomingServerRequest) => void) | undefined;
+  const fakeExecuteClient: ICodexRpcClient = {
+    start: async () => ({ userAgent: 'mock', platformFamily: 'win32', platformOs: 'windows', raw: {} }),
+    stop: async () => {},
+    isRunning: () => true,
+    getTransportInfo: () => ({ transport: 'stdio', wsUrl: null, wsTokenEnvVar: null, wsToken: null }),
+    request: async <T>(method: string) =>
+      (method === 'session/new' ? { sessionId: 'sess_no_once', configOptions: [] } : {}) as T,
+    notify: () => {},
+    respondToServerRequest: (_id, result) => replies.push(result),
+    rejectServerRequest: () => {},
+    onNotification: () => () => {},
+    onServerRequest: (fn) => {
+      reqHandler = fn;
+      return () => {};
+    },
+    onExit: () => () => {},
+  };
+  const directAdapter = new DshAdapter(
+    { enabled: true, profile: 'acp', defaultSandbox: 'workspace-write' },
+    () => fakeExecuteClient
+  );
+  let capturedReqId: string | number | undefined;
+  directAdapter.onApprovalRequest((req) => {
+    capturedReqId = req.rpcRequestId;
+  });
+  await directAdapter.startThread({ cwd: dir, mode: 'execute', permissionMode: 'codex_work' });
+  reqHandler?.({
+    id: 77,
+    method: 'session/request_permission',
+    params: {
+      sessionId: 'sess_no_once',
+      toolCall: { toolCallId: 'tc_77', title: 'Write' },
+      options: [{ optionId: 'always-opt', name: 'Always allow', kind: 'allow_always' }],
+    },
+  });
+  assert.ok(capturedReqId);
+  directAdapter.replyApproval(
+    {
+      id: 'app_1',
+      taskId: 'task_1',
+      rpcRequestId: String(capturedReqId),
+      kind: 'file_change',
+      summary: 'Write',
+      command: null,
+      cwd: dir,
+      reason: null,
+      rawParams: {},
+      status: 'PENDING',
+      decision: null,
+      decidedBy: null,
+      createdAt: Date.now(),
+      decidedAt: null,
+    },
+    'accept'
+  );
+  assert.deepEqual(replies[0], { outcome: { outcome: 'cancelled' } });
+});

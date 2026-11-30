@@ -16,13 +16,14 @@ function resolveDshLaunch() {
     const ext = extname(bin).toLowerCase();
     if (ext === '.cmd' || ext === '.bat') {
       return {
-        command: process.env.ComSpec || 'cmd.exe',
-        argsPrefix: ['/d', '/s', '/c', bin],
+        command: bin,
+        argsPrefix: [],
         env: {},
+        usesCmd: true,
         kind: 'env:DSH_BIN(.cmd)',
       };
     }
-    return { command: bin, argsPrefix: [], env: {}, kind: 'env:DSH_BIN' };
+    return { command: bin, argsPrefix: [], env: {}, usesCmd: false, kind: 'env:DSH_BIN' };
   }
 
   const localAppData = process.env.LOCALAPPDATA;
@@ -45,6 +46,7 @@ function resolveDshLaunch() {
         command: exePath,
         argsPrefix: ['--expose-internals', cliEntry],
         env: { ELECTRON_RUN_AS_NODE: '1' },
+        usesCmd: false,
         kind: 'desktop-electron-node',
       };
     }
@@ -54,6 +56,7 @@ function resolveDshLaunch() {
     command: process.platform === 'win32' ? 'dsh.cmd' : 'dsh',
     argsPrefix: [],
     env: {},
+    usesCmd: process.platform === 'win32',
     kind: 'path:dsh',
   };
 }
@@ -72,18 +75,38 @@ class AcpProbeClient {
 
   start() {
     const args = [...this.launch.argsPrefix, '--profile', 'acp'];
-    this.child = spawn(this.launch.command, args, {
+    const baseEnv = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      ...this.launch.env,
+      ...this.extraEnv,
+    };
+    const spawnOpts = {
       cwd: PROJECT_ROOT,
-      env: {
-        ...process.env,
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-        ...this.launch.env,
-        ...this.extraEnv,
-      },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-    });
+    };
+    if (this.launch.usesCmd) {
+      const env = { ...baseEnv };
+      const commandLine = [this.launch.command, ...args]
+        .map((arg, index) => {
+          const name = `DSH_PROBE_ARG_${index}`;
+          env[name] = arg;
+          return `"%${name}%"`;
+        })
+        .join(' ');
+      this.child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/v:off', '/c', `"${commandLine}"`], {
+        ...spawnOpts,
+        env,
+        windowsVerbatimArguments: true,
+      });
+    } else {
+      this.child = spawn(this.launch.command, args, {
+        ...spawnOpts,
+        env: baseEnv,
+      });
+    }
 
     this.rlOut = readline.createInterface({ input: this.child.stdout });
     this.rlOut.on('line', (line) => {

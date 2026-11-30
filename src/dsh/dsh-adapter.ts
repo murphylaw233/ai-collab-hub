@@ -38,6 +38,7 @@ interface AcpPermissionOption {
 
 interface PendingAcpApproval {
   bucket: DshBucket;
+  sessionId: string;
   rpcId: string | number;
   options: AcpPermissionOption[];
 }
@@ -233,6 +234,7 @@ export class DshAdapter implements IWorkerAdapter {
   private readonly clientUnsubs = new Map<DshBucket, Array<() => void>>();
   private readonly startPromises = new Map<DshBucket, Promise<InitializeResultSummary>>();
   private readonly sessionToBucket = new Map<string, DshBucket>();
+  private readonly sessionConfigOptions = new Map<string, unknown>();
   private readonly activeTurns = new Map<string, ActiveDshTurn>();
   private readonly toolCallsById = new Map<string, CachedToolCall>();
   private readonly pendingByRpcKey = new Map<string, PendingAcpApproval>();
@@ -263,6 +265,7 @@ export class DshAdapter implements IWorkerAdapter {
       stopTasks.push(client.stop().catch(() => undefined));
     }
     this.sessionToBucket.clear();
+    this.sessionConfigOptions.clear();
     this.activeTurns.clear();
     this.toolCallsById.clear();
     this.pendingByRpcKey.clear();
@@ -310,6 +313,7 @@ export class DshAdapter implements IWorkerAdapter {
     }
 
     this.sessionToBucket.set(sessionId, bucket);
+    this.sessionConfigOptions.set(sessionId, raw.configOptions);
 
     const resolvedModel = resolveDshModelSelection(
       raw.configOptions,
@@ -365,6 +369,7 @@ export class DshAdapter implements IWorkerAdapter {
       })
     );
     this.sessionToBucket.set(threadId, targetBucket);
+    this.sessionConfigOptions.set(threadId, raw.configOptions);
 
     const resolvedModel = resolveDshModelSelection(raw.configOptions, this.config.defaultModel);
     if (resolvedModel) {
@@ -379,12 +384,22 @@ export class DshAdapter implements IWorkerAdapter {
   }
 
   async startTurn(input: StartTurnInput): Promise<{ turnId: string }> {
-    const bucket = this.sessionToBucket.get(input.threadId) ?? (input.mode === 'execute' ? 'execute' : 'read_only');
+    const expectedBucket: DshBucket = input.mode === 'execute' ? 'execute' : 'read_only';
+    const existingBucket = this.sessionToBucket.get(input.threadId);
+    if (existingBucket && existingBucket !== expectedBucket) {
+      throw new Error(
+        `Refusing to run DSH "${input.mode}" turn on mismatched "${existingBucket}" bucket`
+      );
+    }
+    const bucket = existingBucket ?? expectedBucket;
     await this.ensureBucketStarted(bucket);
     const client = this.clients.get(bucket)!;
 
     if (input.model) {
-      const targetModel = input.model.trim();
+      const targetModel = resolveDshModelSelection(
+        this.sessionConfigOptions.get(input.threadId),
+        input.model
+      );
       if (targetModel) {
         await client
           .request('session/set_config_option', {
@@ -484,6 +499,30 @@ export class DshAdapter implements IWorkerAdapter {
     const bucket = this.sessionToBucket.get(threadId);
     if (!bucket) return;
     const client = this.clients.get(bucket);
+    for (const [id, pending] of this.pendingByApprovalId.entries()) {
+      if (pending.sessionId === threadId) {
+        this.pendingByApprovalId.delete(id);
+        if (client) {
+          try {
+            client.respondToServerRequest(pending.rpcId, { outcome: { outcome: 'cancelled' } });
+          } catch {
+            // ignore if process already closed
+          }
+        }
+      }
+    }
+    for (const [key, pending] of this.pendingByRpcKey.entries()) {
+      if (pending.sessionId === threadId) {
+        this.pendingByRpcKey.delete(key);
+        if (client) {
+          try {
+            client.respondToServerRequest(pending.rpcId, { outcome: { outcome: 'cancelled' } });
+          } catch {
+            // ignore if process already closed
+          }
+        }
+      }
+    }
     if (!client?.isRunning()) return;
     client.notify('session/cancel', { sessionId: threadId });
   }
@@ -533,7 +572,7 @@ export class DshAdapter implements IWorkerAdapter {
 
     let optionId: string | null = null;
     if (decision === 'accept') {
-      optionId = pick('allow_once', 'allow_always');
+      optionId = options.find((o) => o.kind === 'allow_once')?.optionId ?? null;
     } else if (decision === 'acceptForSession') {
       optionId = pick('allow_always', 'allow_once');
     } else if (decision === 'decline') {
@@ -597,11 +636,7 @@ export class DshAdapter implements IWorkerAdapter {
     if (inflight) return inflight;
 
     const permissionMode =
-      bucket === 'execute'
-        ? this.config.defaultSandbox === 'read-only'
-          ? 'workspace-write'
-          : this.config.defaultSandbox
-        : 'read-only';
+      bucket === 'execute' ? this.config.defaultSandbox : 'read-only';
 
     const client = this.clientFactory({
       binPath: this.config.binPath,
@@ -649,9 +684,34 @@ export class DshAdapter implements IWorkerAdapter {
         this.clientUnsubs.delete(bucket);
       }
     }
+    const bucketSessionIds = new Set<string>();
     for (const [sessionId, b] of this.sessionToBucket.entries()) {
       if (b === bucket) {
+        bucketSessionIds.add(sessionId);
         this.sessionToBucket.delete(sessionId);
+        this.sessionConfigOptions.delete(sessionId);
+      }
+    }
+    for (const [id, pending] of this.pendingByApprovalId.entries()) {
+      if (pending.bucket === bucket) this.pendingByApprovalId.delete(id);
+    }
+    for (const [key, pending] of this.pendingByRpcKey.entries()) {
+      if (pending.bucket === bucket) this.pendingByRpcKey.delete(key);
+    }
+    const exitMessage = `DSH ${bucket} ACP exited unexpectedly (code=${info.code}, signal=${info.signal})`;
+    for (const sessionId of bucketSessionIds) {
+      const activeTurn = this.activeTurns.get(sessionId);
+      if (activeTurn && !activeTurn.settled) {
+        activeTurn.settled = true;
+        this.activeTurns.delete(sessionId);
+        this.emitEvent({
+          kind: 'turn_completed',
+          threadId: sessionId,
+          turnId: activeTurn.turnId,
+          status: 'failed',
+          error: exitMessage,
+          turn: { id: activeTurn.turnId, status: 'failed', error: exitMessage },
+        });
       }
     }
     // Only notify TaskManager exit listeners when no DSH client remains running.
@@ -745,7 +805,8 @@ export class DshAdapter implements IWorkerAdapter {
           this.toolCallsById.set(toolCallId, { title, kind: toolKind, rawInput });
         }
         if (isFileWriteTool(title, toolKind)) {
-          const target = asString(rawInput.file_path) ?? asString(rawInput.path);
+          const target =
+            asString(rawInput.file_path) ?? asString(rawInput.path) ?? asString(rawInput.target_file);
           this.emitEvent({
             kind: 'file_change_updated',
             threadId: sessionId,
@@ -789,9 +850,13 @@ export class DshAdapter implements IWorkerAdapter {
           });
         }
 
-        if (status === 'completed' || status === 'failed') {
+        if (status === 'completed' || status === 'failed' || status === 'cancelled') {
+          if (toolCallId) {
+            this.toolCallsById.delete(toolCallId);
+          }
           if (isFileWriteTool(title, toolKind)) {
-            const target = asString(rawInput.file_path) ?? asString(rawInput.path);
+            const target =
+              asString(rawInput.file_path) ?? asString(rawInput.path) ?? asString(rawInput.target_file);
             this.emitEvent({
               kind: 'file_change_updated',
               threadId: sessionId,
@@ -808,7 +873,7 @@ export class DshAdapter implements IWorkerAdapter {
               itemId: toolCallId,
               item: {
                 command: summarizeToolCommand(title, rawInput),
-                exitCode: status === 'failed' ? 1 : 0,
+                exitCode: status === 'failed' || status === 'cancelled' ? 1 : 0,
                 status,
               },
             });
@@ -859,7 +924,7 @@ export class DshAdapter implements IWorkerAdapter {
       });
     }
 
-    if (!sessionId || this.approvalListeners.size === 0) {
+    if (bucket === 'read_only' || !sessionId || this.approvalListeners.size === 0) {
       const rejectOpt = options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always');
       if (rejectOpt) {
         client.respondToServerRequest(req.id, {
@@ -867,6 +932,16 @@ export class DshAdapter implements IWorkerAdapter {
         });
       } else {
         client.respondToServerRequest(req.id, { outcome: { outcome: 'cancelled' } });
+      }
+      if (bucket === 'read_only' && sessionId) {
+        const cached = toolCallId ? this.toolCallsById.get(toolCallId) : undefined;
+        const title = cached?.title ?? asString(toolCallObj.title) ?? 'DSH tool';
+        this.emitEvent({
+          kind: 'warning',
+          threadId: sessionId,
+          message: `Denied permission request "${title}" on read_only DSH bucket`,
+          raw: p,
+        });
       }
       return;
     }
@@ -883,6 +958,7 @@ export class DshAdapter implements IWorkerAdapter {
     const rpcKey = `${bucket}:${String(req.id)}`;
     this.pendingByRpcKey.set(rpcKey, {
       bucket,
+      sessionId,
       rpcId: req.id,
       options,
     });

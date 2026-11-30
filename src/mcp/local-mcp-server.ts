@@ -93,6 +93,15 @@ function registerWorkerToolSet(
 ): void {
   const prefix = worker === 'dsh' ? 'dsh' : 'codex';
   const label = worker === 'dsh' ? 'DSH (DeepSeek Harness)' : 'Codex';
+  const assertTaskWorker = (taskId: string) => {
+    const detail = taskManager.getTaskDetail(taskId);
+    if (!detail) throw new Error(`Task not found: ${taskId}`);
+    const actualWorker = detail.task.worker ?? 'codex';
+    if (actualWorker !== worker) {
+      throw new Error(`Task "${taskId}" belongs to worker "${actualWorker}", not "${worker}"`);
+    }
+    return detail;
+  };
 
   server.registerTool(
     `${prefix}_submit`,
@@ -162,6 +171,7 @@ function registerWorkerToolSet(
     },
     async ({ taskId, timeoutMs, afterSeq }) => {
       try {
+        assertTaskWorker(taskId);
         const res = await taskManager.waitTask(taskId, timeoutMs ?? 12_000, afterSeq ?? 0);
         const pendingApprovals = res.approvals.filter((a) => a.status === 'PENDING');
         return toolOk({
@@ -209,8 +219,7 @@ function registerWorkerToolSet(
     },
     async ({ taskId }) => {
       try {
-        const detail = taskManager.getTaskDetail(taskId);
-        if (!detail) return toolErr(new Error(`Task not found: ${taskId}`));
+        const detail = assertTaskWorker(taskId);
         return toolOk({
           task: detail.task,
           approvals: detail.approvals,
@@ -245,8 +254,7 @@ function registerWorkerToolSet(
     },
     async ({ taskId, diffMaxBytes = 32_768, includeEvents = false }) => {
       try {
-        const detail = taskManager.getTaskDetail(taskId);
-        if (!detail) return toolErr(new Error(`Task not found: ${taskId}`));
+        const detail = assertTaskWorker(taskId);
         const rawDiff = detail.task.latestDiff ?? '';
         const diffBuf = Buffer.from(rawDiff, 'utf8');
         const diffTruncated = diffBuf.length > diffMaxBytes;
@@ -297,6 +305,7 @@ function registerWorkerToolSet(
     },
     async ({ taskId, prompt, mode, model }) => {
       try {
+        assertTaskWorker(taskId);
         const task = taskManager.followupTask({
           origin,
           taskId,
@@ -331,6 +340,7 @@ function registerWorkerToolSet(
     },
     async ({ taskId }) => {
       try {
+        assertTaskWorker(taskId);
         const task = await taskManager.interruptTask(taskId, origin, origin);
         return toolOk({
           taskId: task.id,

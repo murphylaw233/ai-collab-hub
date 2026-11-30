@@ -979,7 +979,8 @@
     let latestEnv = null;
     let launcherMode = false;
     let launcherStatus = null;
-    let desiredCollabMode = 'dual';
+    let desiredCollabMode = 'codex_only';
+    let launcherModeDirty = false;
     let activeView = 'workbench';
     let dashboardVersion = 0;
     let listVersion = 0;
@@ -1037,13 +1038,14 @@
     }
 
     async function requestJson(path, options) {
+      const { timeoutMs = 8000, ...fetchOptions } = options ?? {};
       const response = await fetch(path, {
         cache: 'no-store',
         mode: 'same-origin',
         redirect: 'error',
-        signal: AbortSignal.timeout(8000),
-        ...options,
-        headers: { ...authHeaders(), ...options?.headers }
+        signal: fetchOptions.signal ?? AbortSignal.timeout(timeoutMs),
+        ...fetchOptions,
+        headers: { ...authHeaders(), ...fetchOptions.headers }
       });
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(data?.error || 'HTTP ' + response.status);
@@ -1051,9 +1053,10 @@
       return data;
     }
 
-    function post(path, body) {
+    function post(path, body, timeoutMs) {
       return requestJson(path, {
         method: 'POST',
+        timeoutMs,
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ai-collab-hub-ui' },
         body: JSON.stringify(body)
       });
@@ -1192,7 +1195,7 @@
         if (health.autoApprove) applyAutoApproveUi(health.autoApprove);
         if (health.collabMode) {
           collabModeState = health.collabMode;
-          desiredCollabMode = health.collabMode.mode;
+          if (!launcherModeDirty) desiredCollabMode = health.collabMode.mode;
           updateCollabModePill();
           syncComposerWorkers();
         }
@@ -1499,10 +1502,10 @@
       return '#' + event.seq + ' · ' + formatTime(event.createdAt);
     }
 
-    function timelineCard(event, style) {
+    function timelineCard(event, style, customTitle) {
       const article = node('article', null, 'event-card' + (style ? ' ' + style : ''));
       const caption = node('div', null, 'caption');
-      const title = node('h3', eventLabels[event.type] ?? event.type);
+      const title = node('h3', customTitle ?? eventLabels[event.type] ?? event.type);
       caption.append(title, node('span', eventInfo(event), 'event-meta'));
       const body = node('div', null, 'event-body wrap');
       article.append(caption, body);
@@ -1628,7 +1631,8 @@
       const key = groupKey(event);
       let message = session.messages.get(key);
       if (!message) {
-        const { body } = timelineCard(event);
+        const replyTitle = (session.task?.worker ?? selected?.worker) === 'dsh' ? 'DSH 回复' : 'Codex 回复';
+        const { body } = timelineCard(event, undefined, replyTitle);
         message = document.createTextNode('');
         const pre = node('pre');
         pre.append(message);
@@ -2011,6 +2015,7 @@
     $('project-filter').addEventListener('change', () => refreshTasks(true));
     $('waiting-banner').addEventListener('click', () => {
       showView('workbench');
+      $('worker-filter').value = '';
       $('status-filter').value = waitStatus;
       $('project-filter').value = '';
       refreshTasks(true);
@@ -2124,7 +2129,8 @@
       showFeedback($('hub-control-feedback'), label, false);
       showFeedback($('hero-start-feedback'), label, false);
       try {
-        const res = await post('/launcher/hub/' + action, body);
+        const res = await post('/launcher/hub/' + action, body, 140_000);
+        launcherModeDirty = false;
         if (res.status) launcherStatus = res.status;
         const okMsg = action === 'start' ? 'Collab Hub 已就绪！'
           : action === 'stop' ? 'Collab Hub 已优雅停止。'
@@ -2147,8 +2153,8 @@
     $('topbar-start-collab').addEventListener('click', () => {
       runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: desiredCollabMode });
     });
-    $('hero-start-mode').addEventListener('change', () => { desiredCollabMode = $('hero-start-mode').value; updateCollabModePill(); });
-    $('launcher-collab-mode').addEventListener('change', () => { desiredCollabMode = $('launcher-collab-mode').value; updateCollabModePill(); });
+    $('hero-start-mode').addEventListener('change', () => { desiredCollabMode = $('hero-start-mode').value; launcherModeDirty = true; updateCollabModePill(); });
+    $('launcher-collab-mode').addEventListener('change', () => { desiredCollabMode = $('launcher-collab-mode').value; launcherModeDirty = true; updateCollabModePill(); });
     $('hero-start-collab').addEventListener('click', () => {
       desiredCollabMode = $('hero-start-mode').value;
       runLauncherHubAction('start', { autoBuild: true, autoSetup: true, collabMode: desiredCollabMode });
@@ -2614,7 +2620,7 @@
       renderWorkersControl();
       showFeedback($('launch-feedback'), '正在对 ' + worker.toUpperCase() + ' 执行 ' + action + '…', false);
       try {
-        const res = await post('/api/workers/' + encodeURIComponent(worker) + '/' + encodeURIComponent(action), {});
+        const res = await post('/api/workers/' + encodeURIComponent(worker) + '/' + encodeURIComponent(action), {}, 35_000);
         if (res.health) latestHealth = { ...latestHealth, ...res.health };
         showFeedback($('launch-feedback'), worker.toUpperCase() + ' ' + action + ' 完成（running=' + Boolean(res.result?.running) + '）。', false);
         refreshDashboard();
@@ -2637,7 +2643,7 @@
       const errors = [];
       for (const w of targets) {
         try {
-          await post('/api/workers/' + w + '/start', {});
+          await post('/api/workers/' + w + '/start', {}, 35_000);
         } catch (error) {
           errors.push(w.toUpperCase() + ': ' + error.message);
         }
@@ -2735,7 +2741,7 @@
       $('npm-output-log').textContent = 'Running ' + action + '...';
       const endpoint = launcherMode ? '/launcher/ops/npm' : '/api/ops/npm';
       try {
-        const res = await post(endpoint, { action });
+        const res = await post(endpoint, { action }, 135_000);
         if (res.result) renderNpmResult(res.result);
       } catch (error) {
         $('npm-output-meta').textContent = '执行失败 · ' + error.message;

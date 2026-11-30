@@ -1,8 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
+import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
-import { dirname, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
@@ -15,6 +16,25 @@ const UI_HEADER = 'ai-collab-hub-ui';
 const ACTIONS = ['install', 'setup:local', 'typecheck', 'build', 'test', 'probe:dsh'];
 const MODES = ['codex_only', 'dsh_only', 'dual', 'remote_hybrid'];
 const EXTERNAL = 'Hub is running externally (not started by this launcher); stop it from its own terminal or hub-ctl.';
+
+function constantTimeEquals(a, b) {
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+}
+
+function commandExistsOnPath(root, command) {
+  if (!command) return false;
+  if (isAbsolute(command) || command.includes('/') || command.includes('\\')) {
+    return existsSync(resolve(root, command));
+  }
+  if (existsSync(resolve(root, command))) return true;
+  for (const dir of (process.env.PATH || '').split(delimiter)) {
+    const trimmed = dir.trim();
+    if (trimmed && existsSync(join(trimmed, command))) return true;
+  }
+  return false;
+}
 
 function httpError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -49,13 +69,13 @@ function parsePort(value, min) {
   return port;
 }
 
-function loadConfig(path) {
-  if (!existsSync(path)) return {};
+function loadConfigSafe(path) {
+  if (!existsSync(path)) return { config: {}, error: null };
   try {
     const config = JSON.parse(readFileSync(path, 'utf8'));
-    if (config && typeof config === 'object' && !Array.isArray(config)) return config;
+    if (config && typeof config === 'object' && !Array.isArray(config)) return { config, error: null };
   } catch { /* Avoid exposing potentially sensitive config text in JSON parse errors. */ }
-  throw new Error('Unable to read Hub configuration at ' + path);
+  return { config: {}, error: 'Unable to parse Hub configuration JSON at ' + path };
 }
 
 function dshSnapshot(root, config) {
@@ -69,9 +89,9 @@ function dshSnapshot(root, config) {
     if (existsSync(desktop)) command = desktop;
   }
   return {
-    enabled: process.env.DSH_ENABLED ? process.env.DSH_ENABLED === 'true' : config.enabled ?? true,
+    enabled: process.env.DSH_ENABLED ? process.env.DSH_ENABLED === 'true' : config.enabled ?? false,
     profile: process.env.DSH_PROFILE || config.profile || 'acp',
-    command, found: command !== null && existsSync(resolve(root, command)),
+    command, found: commandExistsOnPath(root, command),
   };
 }
 
@@ -208,10 +228,11 @@ export function createWorkbenchServer(options = {}) {
   let boundPort = port;
 
   function envSnapshot() {
-    const config = loadConfig(configPath);
+    const { config, error: configError } = loadConfigSafe(configPath);
     return {
       nodeVersion: process.version, platform: process.platform, hubRoot: root,
       configPath: existsSync(configPath) ? configPath : null,
+      configError,
       hasNodeModules: existsSync(resolve(root, 'node_modules')), hasDistBuild: existsSync(entry),
       codexTransport: process.env.CODEX_TRANSPORT || config.codex?.transport || 'ws',
       dsh: dshSnapshot(root, config.dsh ?? {}), allowedNpmActions: [...ACTIONS], runningOp, lastOp,
@@ -237,8 +258,26 @@ export function createWorkbenchServer(options = {}) {
     if (result.exitCode !== 0 || !result.ok) throw new Error('npm ' + action + ' failed; see /launcher/env lastOp');
   }
 
+  function requireTokenEnabled() {
+    return process.env.HUB_UI_REQUIRE_TOKEN === 'true';
+  }
+
+  function expectedLocalToken() {
+    return process.env.HUB_LOCAL_TOKEN || loadConfigSafe(configPath).config.localToken || '';
+  }
+
+  function assertLauncherAuth(req) {
+    if (!requireTokenEnabled()) return;
+    const headerToken = req.headers['x-hub-token'];
+    const tokenStr = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+    const expected = expectedLocalToken();
+    if (!tokenStr || !expected || !constantTimeEquals(tokenStr, expected)) {
+      throw httpError(401, 'Unauthorized: invalid X-Hub-Token');
+    }
+  }
+
   function tokenHeaders(token) {
-    const value = token || process.env.HUB_LOCAL_TOKEN || loadConfig(configPath).localToken;
+    const value = requireTokenEnabled() ? token : (token || expectedLocalToken());
     return value ? { 'X-Hub-Token': value } : {};
   }
 
@@ -281,10 +320,14 @@ export function createWorkbenchServer(options = {}) {
   }
 
   async function status(token) {
+    const { configError } = (() => {
+      const loaded = loadConfigSafe(configPath);
+      return { configError: loaded.error };
+    })();
     const { health, error } = await probe(token);
     return { launcher: true, port: boundPort, hubHost, hubPort, hubUrl, hubRunning: !!health,
       managedPid: managed?.child.pid ?? null, managedByLauncher: !!managed, starting, stopping,
-      lastError: lastError || error || null, recentLogs: [...logs], health };
+      lastError: lastError || configError || error || null, configError, recentLogs: [...logs], health };
   }
 
   async function setMode(mode, token) {
@@ -429,7 +472,10 @@ export function createWorkbenchServer(options = {}) {
       }
       if (path.startsWith('/api/') && new URL(req.url, hubUrl).pathname.startsWith('/api/') &&
           ['GET', 'POST', 'DELETE'].includes(req.method)) return proxy(req, res, target);
-      const token = req.headers['x-hub-token'];
+      const token = Array.isArray(req.headers['x-hub-token']) ? req.headers['x-hub-token'][0] : req.headers['x-hub-token'];
+      if (path.startsWith('/launcher/')) {
+        assertLauncherAuth(req);
+      }
       if (req.method === 'GET' && path === '/launcher/status') return json(res, 200, await status(token));
       if (req.method === 'GET' && path === '/launcher/env') return json(res, 200, envSnapshot());
       if (req.method === 'POST' && path.startsWith('/launcher/')) {

@@ -1,11 +1,24 @@
 import { execFile, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { resolveDshLaunch } from '../dsh/acp-client.js';
 import type { AllowedNpmAction, HubConfig, IOpsRunner, NpmOpResult } from '../types.js';
 
 export const ALLOWED_NPM_ACTIONS = ['install', 'setup:local', 'typecheck', 'build', 'test', 'probe:dsh'] as const;
 const MAX_OUTPUT_BYTES = 32 * 1024;
+
+function commandExistsOnPath(command: string | null): boolean {
+  if (!command) return false;
+  if (existsSync(command)) return true;
+  if (isAbsolute(command) || command.includes('/') || command.includes('\\')) return false;
+  const pathEnv = process.env.PATH ?? '';
+  for (const dir of pathEnv.split(delimiter)) {
+    const trimmed = dir.trim();
+    if (!trimmed) continue;
+    if (existsSync(join(trimmed, command))) return true;
+  }
+  return false;
+}
 
 export function normalizeWinPath(inputPath: string): string {
   if (process.platform !== 'win32') return inputPath;
@@ -49,7 +62,7 @@ export function createOpsRunner({ hubRoot, config, dshEnabled }: {
         hasDistBuild: existsSync(join(normalizedRoot, 'dist', 'src', 'index.js')),
         codexTransport: config.codex.transport,
         dsh: { enabled: dshEnabled, profile: config.dsh?.profile ?? 'acp', command,
-          found: command !== null && existsSync(command) },
+          found: commandExistsOnPath(command) },
         allowedNpmActions: [...ALLOWED_NPM_ACTIONS], runningOp, lastOp: lastOp && { ...lastOp },
       };
     },

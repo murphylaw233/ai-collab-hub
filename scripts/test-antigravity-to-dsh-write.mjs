@@ -130,7 +130,10 @@ async function verify(workspace, launch) {
 }
 
 const launch = resolveDshLaunch();
-assert.equal(launch.command, resolve(process.env.LOCALAPPDATA, 'Programs', 'DeepSeek Harness', 'DeepSeek Harness.exe'));
+assert.ok(launch.command, 'Expected resolveDshLaunch() to resolve a DSH command');
+if (process.env.DSH_BIN?.trim()) {
+  assert.ok(launch.command === process.env.DSH_BIN.trim() || launch.command === process.execPath);
+}
 const workspace = mkdtempSync(join(tmpdir(), 'dsh-write-e2e-'));
 try {
   await verify(workspace, launch);

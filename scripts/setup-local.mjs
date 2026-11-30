@@ -44,7 +44,7 @@ function main() {
         ephemeralThreads: false,
       },
       dsh: {
-        enabled: true,
+        enabled: false,
         profile: 'acp',
         defaultSandbox: 'workspace-write',
       },
@@ -77,7 +77,26 @@ function main() {
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'collab-orchestrator'));
 
   copyFileSync(join(PLUGIN_SRC_DIR, 'plugin.json'), join(PLUGIN_DEST_DIR, 'plugin.json'));
-  copyFileSync(join(PLUGIN_SRC_DIR, 'rules', 'AGENTS.md'), join(PLUGIN_DEST_DIR, 'rules', 'AGENTS.md'));
+  const destAgentsPath = join(PLUGIN_DEST_DIR, 'rules', 'AGENTS.md');
+  let nextAgents = readFileSync(join(PLUGIN_SRC_DIR, 'rules', 'AGENTS.md'), 'utf8');
+  if (existsSync(destAgentsPath)) {
+    const existingAgents = readFileSync(destAgentsPath, 'utf8');
+    const beginMarker = '<!-- BEGIN HUB-DIVISION-POLICY -->';
+    const endMarker = '<!-- END HUB-DIVISION-POLICY -->';
+    const startIdx = existingAgents.indexOf(beginMarker);
+    const endIdx = existingAgents.indexOf(endMarker);
+    if (
+      startIdx !== -1 &&
+      endIdx > startIdx &&
+      existingAgents.lastIndexOf(beginMarker) === startIdx &&
+      existingAgents.lastIndexOf(endMarker) === endIdx
+    ) {
+      const eol = nextAgents.includes('\r\n') ? '\r\n' : '\n';
+      const policyBlock = existingAgents.slice(startIdx, endIdx + endMarker.length).replace(/\r?\n/g, eol);
+      nextAgents = nextAgents + (nextAgents && !nextAgents.endsWith('\n') ? eol : '') + policyBlock + eol;
+    }
+  }
+  writeFileSync(destAgentsPath, nextAgents, 'utf8');
   const skillWaiterScript = join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts', 'hub-wait-done.mjs');
   const codexCollabSkill = readFileSync(join(PLUGIN_SRC_DIR, 'skills', 'codex-collab', 'SKILL.md'), 'utf8').replaceAll(
     '$env:USERPROFILE\\.gemini\\config\\plugins\\ai-collab-hub\\skills\\codex-collab\\scripts\\hub-wait-done.mjs',

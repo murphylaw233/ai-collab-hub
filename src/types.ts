@@ -123,6 +123,7 @@ export interface RemoteGatewayConfig {
   refreshTokenTtlSec: number;
   maxStateLength: number;
   allowRemoteDocsWrite: boolean;
+  allowRemoteDsh?: boolean;
 }
 
 export interface HubConfig {

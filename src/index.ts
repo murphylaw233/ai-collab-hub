@@ -71,7 +71,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     });
   const adapter = new CodexAdapter(rpcClient, config.codex);
   const dshConfig = config.dsh ?? {
-    enabled: true,
+    enabled: false,
     profile: 'acp',
     defaultSandbox: 'workspace-write' as const,
   };
@@ -115,6 +115,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
 
   const handleUiOrApi = createUiApiHandler({
     boundHost: config.host,
+    remotePort: config.remote.port,
     localToken: config.localToken,
     requireUiToken,
     store,
@@ -174,6 +175,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
       sandbox,
       store,
       allowRemoteDocsWrite: config.remote.allowRemoteDocsWrite,
+      allowRemoteDsh: config.remote.allowRemoteDsh ?? false,
       getMonitorUrl: () => `${baseUrl()}/ui`,
     });
 
@@ -291,10 +293,9 @@ function isDirectEntrypoint(): boolean {
 async function runCli(): Promise<void> {
   const config = loadHubConfig();
   const rulesPath = 'ai-collab-hub/rules/AGENTS.md';
-  const hubRoot = dirname(findPackageJSON('./', import.meta.url)!);
   const hub = createHubServer({ config, divisionPolicyOptions: {
     pluginAgentsPaths: config.configPath ? [
-      join(hubRoot, 'plugin', rulesPath), join(homedir(), '.gemini/config/plugins', rulesPath),
+      join(homedir(), '.gemini/config/plugins', rulesPath),
     ] : [],
   } });
   await hub.start();

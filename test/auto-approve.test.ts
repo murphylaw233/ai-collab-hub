@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -420,7 +421,7 @@ test('Auto-approval requires secondary confirmation, respects scope & allow_once
   );
   assert.equal(codexDone.status, 'COMPLETED');
 
-  // 5b. Remote gemini_app task is also auto-approved when scope='all' is enabled
+  // 5b. Remote gemini_app task MUST NOT be auto-approved even when scope='all' is enabled
   const remoteTask = hub.taskManager.submitTask({
     worker: 'dsh',
     origin: 'gemini_app',
@@ -429,7 +430,62 @@ test('Auto-approval requires secondary confirmation, respects scope & allow_once
     prompt: 'remote dsh command',
   });
   const remoteWait = await hub.taskManager.waitTask(remoteTask.task.id, 5000);
-  assert.equal(remoteWait.task.status, 'COMPLETED');
+  assert.equal(remoteWait.task.status, 'WAITING_APPROVAL');
+  assert.ok(hub.taskManager.getTaskEvents(remoteTask.task.id).some((ev) => ev.type === 'warning'));
+  await hub.taskManager.interruptTask(remoteTask.task.id, 'test', 'system');
+
+  // 5c. Local non-execute (precheck) task MUST NOT be auto-approved (live or via approvePending)
+  const precheckTask = hub.taskManager.submitTask({
+    worker: 'codex',
+    origin: 'antigravity',
+    projectId: 'p2',
+    mode: 'precheck',
+    prompt: 'precheck trying command',
+  });
+  const precheckWait = await hub.taskManager.waitTask(precheckTask.task.id, 5000);
+  assert.equal(precheckWait.task.status, 'WAITING_APPROVAL');
+  assert.ok(hub.taskManager.getTaskEvents(precheckTask.task.id).some((ev) => ev.type === 'warning'));
+  const pendingReEnable = (await (
+    await fetch(`${hub.url}/api/auto-approve`, {
+      method: 'POST',
+      headers: uiHeaders,
+      body: JSON.stringify({ enabled: true, confirmed: true, scope: 'all', approvePending: true }),
+    })
+  ).json()) as { ok: boolean; approvedPendingCount: number };
+  assert.equal(pendingReEnable.ok, true);
+  assert.equal(pendingReEnable.approvedPendingCount, 0);
+  assert.equal(hub.taskManager.getTaskDetail(precheckTask.task.id)?.task.status, 'WAITING_APPROVAL');
+  await hub.taskManager.interruptTask(precheckTask.task.id, 'test', 'system');
+
+  // 5d. Non-loopback Host header is rejected with 403 on /api/auto-approve and /api/approvals/*/decide
+  const port = Number(new URL(hub.url).port);
+  for (const [reqMethod, reqPath, payload] of [
+    ['GET', '/api/auto-approve', undefined],
+    ['POST', '/api/auto-approve', JSON.stringify({ enabled: false })],
+    ['POST', '/api/approvals/fake/decide', JSON.stringify({ decision: 'accept' })],
+  ] as const) {
+    const statusCode = await new Promise<number | undefined>((resolveStatus, rejectStatus) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          method: reqMethod,
+          path: reqPath,
+          headers: {
+            Host: `evil.example:${port}`,
+            ...(payload ? { 'Content-Type': 'application/json', 'X-Requested-With': 'ai-collab-hub-ui' } : {}),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolveStatus(res.statusCode);
+        }
+      );
+      req.on('error', rejectStatus);
+      req.end(payload);
+    });
+    assert.equal(statusCode, 403, `Expected 403 for non-loopback Host on ${reqMethod} ${reqPath}`);
+  }
 
   // 6. 1-click disable (no confirmed needed) restores manual WAITING_APPROVAL gating
   const disableRes = await fetch(`${hub.url}/api/auto-approve`, {

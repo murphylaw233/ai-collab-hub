@@ -38,7 +38,7 @@ const CodexConfigSchema = z.object({
 });
 
 const DshConfigSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().default(false),
   binPath: z.string().trim().min(1).optional(),
   profile: z.string().trim().min(1).default('acp'),
   defaultModel: z.string().trim().min(1).optional(),
@@ -88,6 +88,7 @@ const RemoteGatewayConfigSchema = z.object({
   refreshTokenTtlSec: z.number().int().min(300).max(31_536_000).default(2_592_000),
   maxStateLength: z.number().int().min(4096).max(65_536).default(16_384),
   allowRemoteDocsWrite: z.boolean().default(false),
+  allowRemoteDsh: z.boolean().default(false),
 });
 
 const RawHubConfigSchema = z
@@ -233,6 +234,7 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
 
   const remoteEnabledEnv = parseBoolEnv(env.HUB_REMOTE_ENABLED);
   const remoteAllowDocsEnv = parseBoolEnv(env.HUB_REMOTE_ALLOW_DOCS_WRITE);
+  const remoteAllowDshEnv = parseBoolEnv(env.HUB_REMOTE_ALLOW_DSH);
   const remotePortEnv = parseIntEnv(env.HUB_REMOTE_PORT, 'HUB_REMOTE_PORT');
   const dshEnabledEnv = parseBoolEnv(env.DSH_ENABLED);
 
@@ -263,6 +265,7 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
       ...(env.HUB_PUBLIC_BASE_URL ? { publicBaseUrl: env.HUB_PUBLIC_BASE_URL } : {}),
       ...(env.HUB_OWNER_PASSPHRASE ? { ownerPassphrase: env.HUB_OWNER_PASSPHRASE } : {}),
       ...(remoteAllowDocsEnv !== undefined ? { allowRemoteDocsWrite: remoteAllowDocsEnv } : {}),
+      ...(remoteAllowDshEnv !== undefined ? { allowRemoteDsh: remoteAllowDshEnv } : {}),
     },
   };
 

@@ -48,6 +48,17 @@ function isAllowedLocalHostHeader(hostHeader: string | undefined, boundHost: str
   return true;
 }
 
+function isLoopbackLocalControlRequest(req: IncomingMessage, remotePort?: number): boolean {
+  if (remotePort !== undefined && req.socket.localPort === remotePort) {
+    return false;
+  }
+  const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '');
+  if (!(peer === '::1' || peer?.startsWith('127.'))) {
+    return false;
+  }
+  return isAllowedLocalHostHeader(req.headers.host, '127.0.0.1');
+}
+
 function readJsonBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<Record<string, unknown>> {
   return new Promise((resolveBody, rejectBody) => {
     const chunks: Buffer[] = [];
@@ -131,6 +142,7 @@ const taskSubmissionSchema = z.object({
 
 export interface UiApiRoutesOptions {
   boundHost: string;
+  remotePort?: number;
   localToken: string;
   requireUiToken: boolean;
   taskManager: TaskManager;
@@ -206,9 +218,7 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
       || (method === 'DELETE' && projectRemoval);
     if (workbenchRequest) {
       // Even a custom wildcard bind must keep Workbench controls on the local machine.
-      const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '');
-      if (req.socket.localPort === 3790 || !(peer === '::1' || peer?.startsWith('127.'))
-        || !isAllowedLocalHostHeader(req.headers.host, '127.0.0.1')) {
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
         writeJson(res, 403, { error: 'Workbench requires the local loopback listener' });
         return true;
       }
@@ -412,6 +422,10 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
 
     const interruptMatch = /^\/api\/tasks\/([^/]+)\/interrupt$/.exec(pathname);
     if (method === 'POST' && interruptMatch) {
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
+        writeJson(res, 403, { error: 'Local control actions require the local loopback listener' });
+        return true;
+      }
       const taskId = decodeURIComponent(interruptMatch[1]);
       try {
         await readJsonBody(req);
@@ -427,6 +441,10 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
 
     const decideMatch = /^\/api\/approvals\/([^/]+)\/decide$/.exec(pathname);
     if (method === 'POST' && decideMatch) {
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
+        writeJson(res, 403, { error: 'L2 approval decisions require the local loopback listener' });
+        return true;
+      }
       const approvalId = decodeURIComponent(decideMatch[1]);
       try {
         const body = await readJsonBody(req);
@@ -450,11 +468,19 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
     }
 
     if (method === 'GET' && pathname === '/api/auto-approve') {
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
+        writeJson(res, 403, { error: 'Auto-approve controls require the local loopback listener' });
+        return true;
+      }
       writeJson(res, 200, { autoApprove: options.taskManager.getAutoApproveState() });
       return true;
     }
 
     if (method === 'POST' && pathname === '/api/auto-approve') {
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
+        writeJson(res, 403, { error: 'Auto-approve controls require the local loopback listener' });
+        return true;
+      }
       try {
         const body = await readJsonBody(req);
         if (typeof body.enabled !== 'boolean') {
@@ -491,7 +517,16 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
     }
 
     if (method === 'POST' && pathname === '/api/oauth/revoke-all') {
-      await readJsonBody(req);
+      if (!isLoopbackLocalControlRequest(req, options.remotePort)) {
+        writeJson(res, 403, { error: 'OAuth revocation requires the local loopback listener' });
+        return true;
+      }
+      try {
+        await readJsonBody(req);
+      } catch (err) {
+        writeJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid JSON request body' });
+        return true;
+      }
       const revoked = options.oauthServer ? options.oauthServer.revokeAllTokens() : 0;
       writeJson(res, 200, { ok: true, revoked });
       return true;

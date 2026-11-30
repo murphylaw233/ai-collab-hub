@@ -68,7 +68,7 @@ test('Workbench reads the default, validates updates and persists complete custo
   const response = await fetch(url);
   assert.equal(response.status, 200);
   const initial = await response.json();
-  assert.equal(initial.policy.presetId, dual);
+  assert.equal(initial.policy.presetId, commander);
   assert.deepEqual(initial.presets.map((p: { id: string }) => p.id), [single, dual, commander]);
   for (const preset of initial.presets) {
     const { policy } = preset;
@@ -118,11 +118,13 @@ test('Workbench reads the default, validates updates and persists complete custo
   // An existing hard link retains the old bytes only when the update replaces the file.
   const prior = join(root, 'previous.json');
   linkSync(policyPath, prior);
-  const restored = await (await post({ presetId: dual })).json();
+  const dualRes = await (await post({ presetId: dual })).json();
+  assert.equal(dualRes.policy.presetId, dual);
+  const restored = await (await post({ presetId: commander })).json();
   assert.deepEqual(JSON.parse(readFileSync(prior, 'utf8')), policy);
   assert.deepEqual(restored.policy.workers, initial.policy.workers);
   assert.deepEqual(restored.policy.taskRoles, initial.policy.taskRoles);
-  assert.equal((await (await fetch(hub.url + '/api/health')).json()).divisionPolicy.presetId, dual);
+  assert.equal((await (await fetch(hub.url + '/api/health')).json()).divisionPolicy.presetId, commander);
 });
 
 test('local MCP returns the live policy and project_list returns its compact summary', async t => {

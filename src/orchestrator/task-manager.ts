@@ -544,6 +544,13 @@ export class TaskManager {
     return result;
   }
 
+  private assertWorkerAllowedByCollabMode(worker: WorkerKind): void {
+    const state = this.collabModeState;
+    if ((worker === 'codex' && !state.codexAllowed) || (worker === 'dsh' && !state.dshAllowed)) {
+      throw new Error(`Worker "${worker}" is disallowed in collaboration mode "${state.mode}"`);
+    }
+  }
+
   private policyForMode(worker: WorkerKind, mode: TaskMode): DivisionPolicy {
     const policy = this.getDivisionPolicy();
     if (!policy.workers[worker].allowedModes.includes(mode)) {
@@ -590,7 +597,7 @@ export class TaskManager {
     if (this.hasActiveTasks({ worker })) throw new Error(`Worker "${worker}" has active tasks`);
     this.stoppingWorkers.add(worker);
     try {
-      await this.startingPromises.get(worker);
+      await this.startingPromises.get(worker)?.catch(() => undefined);
       await adapter.stop();
       this.store.appendAuditLog({ origin: 'system', actor, action: 'worker_stopped', detail: { worker } });
       return { worker, running: false, transport: adapter.getTransportInfo().transport };
@@ -679,6 +686,12 @@ export class TaskManager {
           const task = this.store.getTask(approval.taskId);
           const worker: WorkerKind = task?.worker ?? 'codex';
           if (!task || !this.matchesAutoApproveScope(worker)) continue;
+          if (task.origin === 'gemini_app' || task.mode !== 'execute') {
+            this.emitEvent(task.id, 'warning', {
+              message: `Skipped auto-approval for "${approval.summary}": auto-approval only applies to local execute tasks (origin=${task.origin}, mode=${task.mode}).`,
+            });
+            continue;
+          }
           const workerAdapter = this.adapters.get(worker) ?? this.adapter;
           if (workerAdapter.canAutoApproveSingleUse && !workerAdapter.canAutoApproveSingleUse(approval)) {
             this.emitEvent(task.id, 'warning', {
@@ -867,10 +880,7 @@ export class TaskManager {
     this.getAdapter(worker);
     this.assertWorkerNotStopping(worker);
     this.policyForMode(worker, input.mode);
-    const state = this.collabModeState;
-    if ((worker === 'codex' && !state.codexAllowed) || (worker === 'dsh' && !state.dshAllowed)) {
-      throw new Error(`Worker "${worker}" is disallowed in collaboration mode "${state.mode}"`);
-    }
+    this.assertWorkerAllowedByCollabMode(worker);
 
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error('Task prompt must not be empty');
@@ -984,6 +994,7 @@ export class TaskManager {
 
     const mode = input.mode ?? task.mode;
     this.policyForMode(worker, mode);
+    this.assertWorkerAllowedByCollabMode(worker);
     const project = this.sandbox.getProject(task.projectId);
     if (mode === 'execute' && project.permissionMode !== 'codex_work') {
       throw new Error(
@@ -1152,14 +1163,15 @@ export class TaskManager {
       throw new Error(`Approval "${approvalId}" is no longer PENDING (status=${existing.status})`);
     }
 
+    const task = this.store.getTask(existing.taskId);
+    const workerAdapter = this.getAdapter(task?.worker ?? 'codex');
+    workerAdapter.replyApproval(existing, decision);
+
     const resolved = this.store.resolveApproval({
       id: approvalId,
       decision,
       decidedBy,
     });
-    const task = this.store.getTask(resolved.taskId);
-    const workerAdapter = this.getAdapter(task?.worker ?? 'codex');
-    workerAdapter.replyApproval(resolved, decision);
 
     if (task) {
       this.flushTaskDeltas(task.id);
@@ -1285,6 +1297,12 @@ export class TaskManager {
         model: model ?? this.policyForMode(worker, current.mode).workers[worker].defaultModel,
       });
 
+      const afterStart = this.store.getTask(taskId);
+      if (!afterStart || afterStart.status === 'CANCELLED') {
+        this.releaseWriteLock(afterStart?.projectId ?? current.projectId, taskId);
+        return;
+      }
+
       this.threadToTaskId.set(threadId, taskId);
       const runningTask = this.store.updateTask(taskId, {
         status: 'RUNNING',
@@ -1328,10 +1346,19 @@ export class TaskManager {
 
       try {
         await workerAdapter.resumeThread(threadId, cwd, mode);
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Refusing to run') || msg.includes('bucket')) {
+          throw err;
+        }
         // Thread may already be loaded in the active worker process
       }
-      await this.startAndRecordTurn(current, worker, threadId, cwd, mode, prompt, model);
+      const afterResume = this.store.getTask(taskId);
+      if (!afterResume || afterResume.status === 'CANCELLED') {
+        this.releaseWriteLock(afterResume?.projectId ?? current.projectId, taskId);
+        return;
+      }
+      await this.startAndRecordTurn(afterResume, worker, threadId, cwd, mode, prompt, model);
     } catch (error) {
       this.failTaskFromDispatch(taskId, error);
     }
@@ -1682,55 +1709,66 @@ export class TaskManager {
     );
 
     if (this.matchesAutoApproveScope(worker)) {
-      const canSingleUse = workerAdapter.canAutoApproveSingleUse
-        ? workerAdapter.canAutoApproveSingleUse(approval)
-        : true;
-      if (canSingleUse) {
-        const resolved = this.store.resolveApproval({
-          id: approval.id,
-          decision: 'accept',
-          decidedBy: 'auto-approve',
-        });
-        workerAdapter.replyApproval(resolved, 'accept');
+      if (task.origin === 'gemini_app' || task.mode !== 'execute') {
         this.emitEvent(
           taskId,
-          'approval_resolved',
+          'warning',
           {
-            approvalId: resolved.id,
-            decision: resolved.decision,
-            decidedBy: 'auto-approve',
-            autoApproved: true,
-            summary: resolved.summary,
+            message: `Auto-approval skipped for "${approval.summary}": auto-approval only applies to local execute tasks (origin=${task.origin}, mode=${task.mode}).`,
           },
           req.turnId
         );
-        this.store.appendAuditLog({
-          origin: 'system',
-          actor: 'auto-approve',
-          action: 'approval_auto_decided',
-          projectId: task.projectId,
-          taskId: task.id,
-          detail: {
-            approvalId: resolved.id,
+      } else {
+        const canSingleUse = workerAdapter.canAutoApproveSingleUse
+          ? workerAdapter.canAutoApproveSingleUse(approval)
+          : true;
+        if (canSingleUse) {
+          const resolved = this.store.resolveApproval({
+            id: approval.id,
             decision: 'accept',
-            worker,
-            taskOrigin: task.origin,
-            scope: this.autoApproveState.scope,
-          },
-        });
-        this.broadcastApprovalUpdate(taskId, resolved);
-        this.broadcastSnapshot(taskId);
-        return;
-      }
+            decidedBy: 'auto-approve',
+          });
+          workerAdapter.replyApproval(resolved, 'accept');
+          this.emitEvent(
+            taskId,
+            'approval_resolved',
+            {
+              approvalId: resolved.id,
+              decision: resolved.decision,
+              decidedBy: 'auto-approve',
+              autoApproved: true,
+              summary: resolved.summary,
+            },
+            req.turnId
+          );
+          this.store.appendAuditLog({
+            origin: 'system',
+            actor: 'auto-approve',
+            action: 'approval_auto_decided',
+            projectId: task.projectId,
+            taskId: task.id,
+            detail: {
+              approvalId: resolved.id,
+              decision: 'accept',
+              worker,
+              taskOrigin: task.origin,
+              scope: this.autoApproveState.scope,
+            },
+          });
+          this.broadcastApprovalUpdate(taskId, resolved);
+          this.broadcastSnapshot(taskId);
+          return;
+        }
 
-      this.emitEvent(
-        taskId,
-        'warning',
-        {
-          message: `Auto-approval skipped for "${approval.summary}": worker did not offer a single-use allow_once option; pausing for manual L2 approval so disabling remains reversible.`,
-        },
-        req.turnId
-      );
+        this.emitEvent(
+          taskId,
+          'warning',
+          {
+            message: `Auto-approval skipped for "${approval.summary}": worker did not offer a single-use allow_once option; pausing for manual L2 approval so disabling remains reversible.`,
+          },
+          req.turnId
+        );
+      }
     }
 
     this.clearTurnTimer(taskId);
@@ -1862,7 +1900,7 @@ export class TaskManager {
       taskId,
       'warning',
       {
-        message: `Soft timeout reached (~82% of ${this.config.guardrails.maxTaskDurationMs}ms); asking Codex to wrap up current findings.`,
+        message: `Soft timeout reached (~82% of ${this.config.guardrails.maxTaskDurationMs}ms); asking ${task.worker === 'dsh' ? 'DSH' : 'Codex'} to wrap up current findings.`,
       },
       task.activeTurnId
     );
@@ -1893,9 +1931,14 @@ export class TaskManager {
     if (!task || TERMINAL_STATUSES.has(task.status)) return;
 
     this.flushTaskDeltas(taskId);
-    this.store.cancelPendingApprovalsForTask(taskId);
-
     const workerAdapter = this.adapters.get(task.worker ?? 'codex') ?? this.adapter;
+    const pendingApprovals = this.store
+      .listApprovalsForTask(taskId)
+      .filter((a) => a.status === 'PENDING');
+    for (const approval of pendingApprovals) {
+      workerAdapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Task timed out');
+    }
+    this.store.cancelPendingApprovalsForTask(taskId);
     if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
       try {
         await workerAdapter.interruptTurn(task.threadId, task.activeTurnId);
