@@ -84,6 +84,19 @@ function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise
   });
 }
 
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const MUTATING_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  openWorldHint: false,
+} as const;
+
 function registerWorkerToolSet(
   server: McpServer,
   taskManager: TaskManager,
@@ -108,6 +121,7 @@ function registerWorkerToolSet(
     {
       title: `Submit ${label} Task`,
       description: `Submit an asynchronous task to local ${label} (precheck, readonly_research, or execute). Returns immediately with taskId.`,
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         projectId: z.string().min(1).describe('Registered project ID from project_list'),
         mode: z
@@ -151,6 +165,7 @@ function registerWorkerToolSet(
     {
       title: `Wait for ${label} Task`,
       description: `Wait briefly (up to 15s) until the ${label} task finishes, fails, cancels, or pauses for L2 human approval.`,
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe(`Task ID returned by ${prefix}_submit`),
         timeoutMs: z
@@ -213,6 +228,7 @@ function registerWorkerToolSet(
     {
       title: `Get ${label} Task Status`,
       description: 'Inspect current task status, threadId, approvals, and resume command.',
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe('Task ID'),
       },
@@ -240,6 +256,7 @@ function registerWorkerToolSet(
       title: `Get ${label} Task Result`,
       description:
         'Retrieve structured report, final message, latest diff, approvals, and optional event log for a task.',
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe('Task ID'),
         diffMaxBytes: z
@@ -296,6 +313,7 @@ function registerWorkerToolSet(
     {
       title: `Send Follow-up to ${label} Task`,
       description: `Continue an existing ${label} session/thread with a follow-up instruction.`,
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe('Existing task ID with threadId'),
         prompt: z.string().min(1).describe('Follow-up instruction'),
@@ -334,6 +352,7 @@ function registerWorkerToolSet(
     {
       title: `Interrupt ${label} Task`,
       description: 'Interrupt and cancel a queued, running, or waiting task.',
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe('Task ID to cancel'),
       },
@@ -359,6 +378,7 @@ function registerWorkerToolSet(
     {
       title: `List ${label} Tasks`,
       description: `List recent ${label} tasks optionally filtered by status or projectId.`,
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         status: z
           .enum(['QUEUED', 'RUNNING', 'WAITING_APPROVAL', 'COMPLETED', 'FAILED', 'CANCELLED'])
@@ -409,6 +429,7 @@ export function registerCodexTools(
     {
       title: 'List Authorized Projects',
       description: 'List authorized workspace projects, their permission modes, and the active division of labor.',
+      annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {},
     },
     async () => {
@@ -454,7 +475,7 @@ export function registerLocalProjectAdminTools(
 ): void {
   server.registerTool('collab_policy_get', {
     description: 'Read the live division of labor and available presets.',
-    inputSchema: {}, annotations: { readOnlyHint: true },
+    inputSchema: {}, annotations: READ_ONLY_ANNOTATIONS,
   }, async () => toolOk({
     policy: taskManager.getDivisionPolicy(),
     presets: taskManager.listDivisionPresets().map(({ id, name, summary }) => ({ id, name, summary })),
@@ -466,6 +487,7 @@ export function registerLocalProjectAdminTools(
       title: 'Register Authorized Project',
       description:
         'Register or update an authorized local workspace project (local Antigravity MCP only; persists to config and hot-reloads immediately).',
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         id: z
           .string()
@@ -543,6 +565,7 @@ export function registerLocalProjectAdminTools(
       title: 'Remove Authorized Project',
       description:
         'Unregister an authorized local workspace project (local Antigravity MCP only; blocks removal while tasks are active).',
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         projectId: z.string().trim().min(1).describe('Project ID to remove'),
       },

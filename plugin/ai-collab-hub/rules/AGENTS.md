@@ -22,3 +22,19 @@ When working with the `ai-collab-hub` MCP server:
    - When Antigravity waits on Codex or DSH tasks, NEVER loop MCP `codex_wait` / `dsh_wait` or pair them with `schedule` timers; launch ONE background `run_command` calling `hub-wait-done.mjs` (SSE-based, supports single or multiple `taskId`s across both workers) and stop calling tools until it wakes you.
 9. **Local Project Registration**:
    - Antigravity may register or remove authorized local workspace directories via local-only `project_register` / `project_remove` (persisted to `config/hub.json` and hot-reloaded without restarting the Hub; never exposed on remote MCP).
+<!-- BEGIN HUB-DIVISION-POLICY -->
+## Active division of labor
+Antigravity must call `collab_policy_get` (or inspect `project_list`) for the live policy before assigning work. The active assignments take precedence over static role descriptions.
+Antigravity 全权指挥 + Codex/DSH 具体编写测试
+全权负责需求拆解、架构规划、任务编排、指令下发与最终审查，不直接做大段编码，将全部具体编写与测试工作委派给 Codex 或 DSH。
+- planning: antigravity
+- frontend: codex_or_dsh
+- backend: codex_or_dsh
+- testing: codex_or_dsh
+- research: codex_or_dsh
+- precheck: codex_and_dsh
+- finalReview: antigravity
+codex: 严格按 Antigravity 的指令执行具体代码编写与测试，只执行并返回结果、改动文件与测试输出，不提供推进方案。
+dsh: 严格按 Antigravity 的指令执行具体代码编写与测试，只执行并返回结果、改动文件与测试输出，不提供推进方案。
+EXECUTION-ONLY OUTPUT RULE: Only execute the assigned coding/testing scope and return factual results, changed_files, and verification_output. Do NOT propose roadmap ideas, follow-up plans, or next-step recommendations; set next_suggested_action to null unless blocked by an external prerequisite.
+<!-- END HUB-DIVISION-POLICY -->

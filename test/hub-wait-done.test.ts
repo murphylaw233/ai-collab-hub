@@ -29,6 +29,7 @@ interface MockTaskState {
 async function startMockHub(t: TestContext, initialStates: Record<string, MockTaskState>) {
   const states = new Map(Object.entries(initialStates));
   const streams = new Map<string, Set<ServerResponse>>();
+  const nextStreamCallbacks = new Map<string, Array<() => void>>();
 
   const server = createServer((req, res) => {
     const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
@@ -64,6 +65,13 @@ async function startMockHub(t: TestContext, initialStates: Record<string, MockTa
       }
       set.add(res);
       req.on('close', () => set?.delete(res));
+      const callbacks = nextStreamCallbacks.get(id);
+      if (callbacks && callbacks.length > 0) {
+        nextStreamCallbacks.delete(id);
+        setImmediate(() => {
+          for (const cb of callbacks) cb();
+        });
+      }
       return;
     }
 
@@ -97,7 +105,16 @@ async function startMockHub(t: TestContext, initialStates: Record<string, MockTa
     }
   };
 
-  return { url, pushState };
+  const onNextStream = (id: string, cb: () => void) => {
+    let list = nextStreamCallbacks.get(id);
+    if (!list) {
+      list = [];
+      nextStreamCallbacks.set(id, list);
+    }
+    list.push(cb);
+  };
+
+  return { url, pushState, onNextStream };
 }
 
 function runWaiter(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
@@ -142,11 +159,11 @@ function makeTask(id: string, status: string, extra: Partial<MockTaskState['task
 }
 
 test('hub-wait-done resolves single task completion via SSE with exit 0', async (t: TestContext) => {
-  const { url, pushState } = await startMockHub(t, {
+  const { url, pushState, onNextStream } = await startMockHub(t, {
     'task-1': makeTask('task-1', 'RUNNING'),
   });
 
-  setTimeout(() => {
+  onNextStream('task-1', () => {
     pushState(
       'task-1',
       makeTask('task-1', 'COMPLETED', {
@@ -159,9 +176,9 @@ test('hub-wait-done resolves single task completion via SSE with exit 0', async 
         },
       })
     );
-  }, 80);
+  });
 
-  const res = await runWaiter(['task-1', `--url=${url}`, '--timeout=5']);
+  const res = await runWaiter(['task-1', `--url=${url}`, '--timeout=10']);
   assert.equal(res.code, 0, res.stderr);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.taskId, 'task-1');
@@ -173,17 +190,17 @@ test('hub-wait-done resolves single task completion via SSE with exit 0', async 
 });
 
 test('hub-wait-done returns exit code 2 when task enters WAITING_APPROVAL', async (t: TestContext) => {
-  const { url, pushState } = await startMockHub(t, {
+  const { url, pushState, onNextStream } = await startMockHub(t, {
     'task-appr': makeTask('task-appr', 'RUNNING'),
   });
 
-  setTimeout(() => {
+  onNextStream('task-appr', () => {
     const next = makeTask('task-appr', 'WAITING_APPROVAL');
     next.approvals = [{ id: 'appr-1', status: 'PENDING', kind: 'command', summary: 'Run pytest', command: 'pytest' }];
     pushState('task-appr', next);
-  }, 60);
+  });
 
-  const res = await runWaiter(['task-appr', `--url=${url}`, '--timeout=5']);
+  const res = await runWaiter(['task-appr', `--url=${url}`, '--timeout=10']);
   assert.equal(res.code, 2, res.stderr);
   const parsed = JSON.parse(res.stdout);
   assert.equal(parsed.status, 'WAITING_APPROVAL');
@@ -192,30 +209,21 @@ test('hub-wait-done returns exit code 2 when task enters WAITING_APPROVAL', asyn
 });
 
 test('hub-wait-done waits for multiple tasks with --mode=all and returns early with --mode=any', async (t: TestContext) => {
-  const { url, pushState } = await startMockHub(t, {
+  const { url, pushState, onNextStream } = await startMockHub(t, {
     't-fast': makeTask('t-fast', 'RUNNING'),
     't-slow': makeTask('t-slow', 'RUNNING'),
   });
 
-  setTimeout(() => {
+  onNextStream('t-fast', () => {
     pushState(
       't-fast',
       makeTask('t-fast', 'COMPLETED', {
         structuredReport: { verdict: 'completed', summary: 'Fast finished', changed_files: [], risks_or_disagreements: [] },
       })
     );
-  }, 60);
+  });
 
-  setTimeout(() => {
-    pushState(
-      't-slow',
-      makeTask('t-slow', 'COMPLETED', {
-        structuredReport: { verdict: 'completed', summary: 'Slow finished', changed_files: [], risks_or_disagreements: [] },
-      })
-    );
-  }, 1500);
-
-  const anyRes = await runWaiter(['t-fast', 't-slow', '--mode=any', `--url=${url}`, '--timeout=5']);
+  const anyRes = await runWaiter(['t-fast', 't-slow', '--mode=any', `--url=${url}`, '--timeout=10']);
   assert.equal(anyRes.code, 0, anyRes.stderr);
   const anyJson = JSON.parse(anyRes.stdout);
   assert.equal(anyJson.mode, 'any');
@@ -223,7 +231,16 @@ test('hub-wait-done waits for multiple tasks with --mode=all and returns early w
   assert.equal(anyJson.completedCount, 1);
   assert.equal(anyJson.totalCount, 2);
 
-  const allRes = await runWaiter(['t-fast', 't-slow', '--mode=all', `--url=${url}`, '--timeout=5']);
+  onNextStream('t-slow', () => {
+    pushState(
+      't-slow',
+      makeTask('t-slow', 'COMPLETED', {
+        structuredReport: { verdict: 'completed', summary: 'Slow finished', changed_files: [], risks_or_disagreements: [] },
+      })
+    );
+  });
+
+  const allRes = await runWaiter(['t-fast', 't-slow', '--mode=all', `--url=${url}`, '--timeout=10']);
   assert.equal(allRes.code, 0, allRes.stderr);
   const allJson = JSON.parse(allRes.stdout);
   assert.equal(allJson.mode, 'all');

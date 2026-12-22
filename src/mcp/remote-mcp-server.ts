@@ -8,6 +8,19 @@ import { registerCodexTools, registerDshTools } from './local-mcp-server.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
+const READ_ONLY_ANNOTATIONS = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
+const MUTATING_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  openWorldHint: false,
+} as const;
+
 async function sandboxResult(run: () => Promise<unknown>) {
   try {
     return { content: [{ type: 'text' as const, text: JSON.stringify(await run(), null, 2) }] };
@@ -50,6 +63,7 @@ export function registerFileSandboxTools(
   server.registerTool('fs_list_dir', {
     title: 'List Project Directory',
     description: 'List files and directories in an authorized project.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: auditedInput('fs_list_dir', {
       relativePath: z.string().optional().describe('Relative directory path within the project'),
       maxDepth: optionalDepth.describe('Maximum directory depth (0..20)'),
@@ -61,6 +75,7 @@ export function registerFileSandboxTools(
   server.registerTool('fs_read_lines', {
     title: 'Read File Lines',
     description: 'Read a range of lines from a text file in an authorized project.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: auditedInput('fs_read_lines', {
       relativePath: z.string().min(1).describe('Relative file path within the project'),
       startLine: optionalLine.describe('1-based start line number'),
@@ -73,6 +88,7 @@ export function registerFileSandboxTools(
   server.registerTool('fs_search', {
     title: 'Search Project Files',
     description: 'Search authorized project files for literal text.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: auditedInput('fs_search', {
       query: z.string().min(1).describe('Literal text to search for'),
       relativePath: z.string().optional().describe('Optional relative subdirectory or file filter'),
@@ -85,6 +101,7 @@ export function registerFileSandboxTools(
   server.registerTool('fs_git_diff', {
     title: 'Get Project Git Status and Diff',
     description: 'Get Git status and diff for an authorized project.',
+    annotations: READ_ONLY_ANNOTATIONS,
     inputSchema: auditedInput('fs_git_diff', {
       maxDiffBytes: optionalBytes.describe('Maximum diff UTF-8 bytes to return'),
       includeUntracked: z.boolean().optional().describe('Whether to include untracked files'),
@@ -96,6 +113,7 @@ export function registerFileSandboxTools(
     server.registerTool('fs_write_doc', {
       title: 'Write Project Doc',
       description: 'Write a document under the configured docs directory of a writable project.',
+      annotations: MUTATING_ANNOTATIONS,
       inputSchema: auditedInput('fs_write_doc', {
         relativePath: z.string().min(1).describe('Relative target path inside project docs directory'),
         content: z.string().describe('UTF-8 document contents'),

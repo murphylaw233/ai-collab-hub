@@ -209,6 +209,21 @@ test('authenticates stateless MCP calls, guards reads, audits calls, and enforce
 
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), readOnlyToolNames.toSorted());
+  const expectedReadOnlyTools = new Set([
+    'project_list', 'codex_wait', 'codex_status', 'codex_result', 'codex_list_tasks',
+    'fs_list_dir', 'fs_read_lines', 'fs_search', 'fs_git_diff',
+  ]);
+  for (const tool of tools) {
+    if (expectedReadOnlyTools.has(tool.name)) {
+      assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name} should set readOnlyHint=true`);
+      assert.equal(tool.annotations?.destructiveHint, false, `${tool.name} should set destructiveHint=false`);
+      assert.equal(tool.annotations?.openWorldHint, false, `${tool.name} should set openWorldHint=false`);
+    } else {
+      assert.equal(tool.annotations?.readOnlyHint, false, `${tool.name} should set readOnlyHint=false`);
+      assert.equal(tool.annotations?.destructiveHint, true, `${tool.name} should set destructiveHint=true`);
+      assert.equal(tool.annotations?.openWorldHint, false, `${tool.name} should set openWorldHint=false`);
+    }
+  }
   const toolsJson = JSON.stringify(tools);
   assert(!toolsJson.includes('exclusiveMinimum'), 'tools schema must not emit exclusiveMinimum');
   assert(!toolsJson.includes('9007199254740991'), 'tools schema must not emit MAX_SAFE_INTEGER');
