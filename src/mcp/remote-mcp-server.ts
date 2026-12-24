@@ -1,19 +1,17 @@
+import type { PstackRegistry } from '../skills/pstack-registry.js';
+import { registerPstackTools, READ_ONLY_ANNOTATIONS } from './pstack-tools.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
+import type { RemoteFastBridge } from './remote-fast-bridge.js';
 import type { TaskManager } from '../orchestrator/task-manager.js';
 import type { ClientOrigin, IFileSandbox, IOAuthServer, ITaskStore } from '../types.js';
 import { registerCodexTools, registerDshTools } from './local-mcp-server.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
-const READ_ONLY_ANNOTATIONS = {
-  readOnlyHint: true,
-  destructiveHint: false,
-  idempotentHint: true,
-  openWorldHint: false,
-} as const;
+export { READ_ONLY_ANNOTATIONS } from './pstack-tools.js';
 
 const MUTATING_ANNOTATIONS = {
   readOnlyHint: false,
@@ -148,6 +146,8 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 }
 
 export interface RemoteMcpHandlerOptions {
+  pstackRegistry?: PstackRegistry;
+  remoteFastBridge?: RemoteFastBridge;
   oauthServer: IOAuthServer;
   taskManager: TaskManager;
   sandbox: IFileSandbox;
@@ -210,11 +210,15 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
     });
     try {
       const monitorUrl = options.getMonitorUrl();
+      registerPstackTools(mcpServer, options.pstackRegistry, options.store, 'gemini_app');
       registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'gemini_app', monitorUrl);
       if (options.allowRemoteDsh && options.taskManager.hasWorker('dsh')) {
         registerDshTools(mcpServer, options.taskManager, 'gemini_app', monitorUrl);
       }
       registerFileSandboxTools(mcpServer, options.sandbox, options.store, 'gemini_app', options.allowRemoteDocsWrite);
+      if (await options.remoteFastBridge?.shouldExpose()) {
+        options.remoteFastBridge?.registerTools(mcpServer, 'gemini_app');
+      }
       await mcpServer.connect(transport);
       await transport.handleRequest(req, res, body);
     } catch {

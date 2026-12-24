@@ -1,3 +1,4 @@
+import { defaultPstackRoot } from './skills/pstack-registry.js';
 import { randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -74,7 +75,22 @@ const RemoteStaticClientSchema = z.object({
   redirectUris: z.array(z.string().trim().url()).min(1),
 });
 
+const fastMode = z.enum(['off', 'on', 'auto']);
+const fastProbeUrl = z.string().max(2048).refine(value => {
+  if (!/^http:\/\/(?:localhost|127\.0\.0\.1):\d{1,5}(?:[/?][^\s\\#]*)?$/i.test(value)) return false;
+  return URL.canParse(value) && new URL(value).port !== '0';
+}, 'Expected http://127.0.0.1:port or http://localhost:port');
+
+export const RemoteFastUpdateSchema = z.strictObject({
+  mode: fastMode.optional(),
+  conflictProbeUrl: fastProbeUrl.or(z.literal('')).nullable().optional(),
+  recheck: z.boolean().optional(),
+});
+
 const RemoteGatewayConfigSchema = z.object({
+  fastReadOnlyMode: fastMode.default('off'),
+  fastConflictProbeUrl: fastProbeUrl.or(z.literal('')).optional(),
+  fastServerScript: z.string().trim().min(1).optional(),
   enabled: z.boolean().default(false),
   host: z.string().trim().min(1).default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(3790),
@@ -98,6 +114,11 @@ const RawHubConfigSchema = z
     localToken: z.string().trim().min(8).optional(),
     dbPath: z.string().trim().min(1).default('data/hub.sqlite'),
     projects: z.array(ProjectConfigSchema).default([]),
+    pstack: z.object({
+      enabled: z.boolean().default(true),
+      rootPath: z.string().trim().min(1).optional(),
+      maxInjectedBytes: z.number().int().min(4096).max(65536).default(24_000),
+    }),
     codex: CodexConfigSchema.default(() => CodexConfigSchema.parse({})),
     dsh: DshConfigSchema.default(() => DshConfigSchema.parse({})),
     guardrails: GuardrailsConfigSchema.default(() => GuardrailsConfigSchema.parse({})),
@@ -240,6 +261,12 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
 
   const merged: Record<string, unknown> = {
     ...rawFromFile,
+    pstack: {
+      ...z.record(z.string(), z.unknown()).parse(rawFromFile.pstack ?? {}),
+      ...(env.HUB_PSTACK_ENABLED ? { enabled: parseBoolEnv(env.HUB_PSTACK_ENABLED) } : {}),
+      ...(env.HUB_PSTACK_DIR ? { rootPath: env.HUB_PSTACK_DIR } : {}),
+      ...(env.HUB_PSTACK_MAX_BYTES ? { maxInjectedBytes: parseIntEnv(env.HUB_PSTACK_MAX_BYTES, 'HUB_PSTACK_MAX_BYTES') } : {}),
+    },
     codex: {
       ...fileCodex,
       ...(env.CODEX_BIN ? { binPath: env.CODEX_BIN } : {}),
@@ -259,6 +286,9 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     },
     remote: {
       ...fileRemote,
+      fastReadOnlyMode: env.HUB_REMOTE_FAST_READONLY_MODE ?? fileRemote.fastReadOnlyMode,
+      fastConflictProbeUrl: env.HUB_REMOTE_FAST_CONFLICT_PROBE_URL ?? fileRemote.fastConflictProbeUrl,
+      fastServerScript: env.HUB_REMOTE_FAST_SCRIPT ?? fileRemote.fastServerScript,
       ...(remoteEnabledEnv !== undefined ? { enabled: remoteEnabledEnv } : {}),
       ...(env.HUB_REMOTE_HOST ? { host: env.HUB_REMOTE_HOST } : {}),
       ...(remotePortEnv !== undefined ? { port: remotePortEnv } : {}),
@@ -302,6 +332,10 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     configPath: loadedConfigPath,
     dbPath: resolvedDbPath,
     projects: resolvedProjects,
+    pstack: {
+      ...validated.pstack,
+      rootPath: validated.pstack.rootPath ? resolve(baseDir, validated.pstack.rootPath) : defaultPstackRoot(),
+    },
     codex: validated.codex,
     dsh: validated.dsh,
     guardrails: validated.guardrails,
@@ -378,6 +412,24 @@ export function validateProjectRootForRegistration(rootPath: string): string {
   }
 
   return real;
+}
+
+export function updateRemoteFastInConfigFile(configPath: string, update: z.infer<typeof RemoteFastUpdateSchema>) {
+  const { mode, conflictProbeUrl } = RemoteFastUpdateSchema.parse(update);
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+    || (raw.remote !== undefined && (!raw.remote || typeof raw.remote !== 'object' || Array.isArray(raw.remote)))) {
+    throw new Error('Invalid remote configuration');
+  }
+  raw.remote ??= {};
+  if (mode !== undefined) raw.remote.fastReadOnlyMode = mode;
+  if (conflictProbeUrl !== undefined) {
+    if (conflictProbeUrl) raw.remote.fastConflictProbeUrl = conflictProbeUrl;
+    else delete raw.remote.fastConflictProbeUrl;
+  }
+  const tmp = configPath + '.' + randomBytes(12).toString('hex') + '.tmp';
+  writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+  renameSync(tmp, configPath);
 }
 
 export function upsertProjectInConfigFile(

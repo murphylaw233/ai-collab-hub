@@ -1,0 +1,4 @@
+[Codex & DSH execution rules](../../SKILL.md) apply. Use local passes by default. Read the relevant references only.
+
+# Bot control UI
+Choose a provider supported by the user's actual project. Confirm the requested actions, event format, access control and visible success/error states. Build the page with the project's existing components. Send typed, validated events through a server-side adapter. Bind local previews to loopback. Use developer-provided secret storage or environment variables on the server. Never put credentials into UI code, logs, URLs or chat. Verify controls first with a local mock and test duplicate clicks, failed requests and retries. Use idempotency keys when supported. Connect or publish a live webhook only with authorization and a documented endpoint. If the host cannot create a webhook routine, state that and provide a tested local integration seam.

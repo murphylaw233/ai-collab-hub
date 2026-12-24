@@ -1,0 +1,4 @@
+[Codex & DSH execution rules](../../SKILL.md) apply. Use local passes by default. Read the relevant references only.
+
+# Configure pstack for Codex & DSH
+Ready by default. Read ../../roles.json. Inherit the active Codex / OpenAI or DSH / DeepSeek model and reasoning effort. In AI Collab Hub, honor worker policy, task mode and structured output. Roles select responsibilities and checks, not separate APIs. If asked about available models, enumerate only those the host exposes. A requested alternate model requires host support and an explicit user request. Never invent an identifier or promise a change in the active chat's model. Apply task-specific preferences in the current conversation. Only persist requested pstack preferences in roles.json and verify the edited JSON. No global configuration or provider credentials.

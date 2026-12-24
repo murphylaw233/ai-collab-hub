@@ -1,0 +1,19 @@
+{
+  "runtimes": ["codex", "dsh"],
+  "hub_integration": true,
+  "model": "inherit",
+  "reasoning_effort": "inherit",
+  "execution": "local-first",
+  "roles": {
+    "architecture": "Compare alternatives and constraints before choosing.",
+    "implementation": "Target the smallest change that meets the user goal.",
+    "debugging": "Establish a failing reproduction. Identify the cause.",
+    "verification": "Run the relevant checks against the real artifact.",
+    "review": [
+      "correctness and edge cases",
+      "regression and compatibility",
+      "operational cost and failure recovery"
+    ],
+    "writing": "Use the reader's language and keep evidence concise."
+  }
+}

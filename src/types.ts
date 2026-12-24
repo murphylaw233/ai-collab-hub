@@ -111,7 +111,21 @@ export interface RemoteStaticClientConfig {
   redirectUris: string[];
 }
 
+export type RemoteFastReadOnlyMode = 'off' | 'on' | 'auto';
+
+export interface RemoteFastStatus {
+  mode: RemoteFastReadOnlyMode;
+  scriptAvailable: boolean;
+  conflictProbeUrl: string | null;
+  conflictDetected: boolean;
+  effectiveExposed: boolean;
+  reason: 'disabled' | 'forced_on' | 'script_missing' | 'conflict_detected' | 'auto_no_conflict' | 'auto_no_probe_url';
+}
+
 export interface RemoteGatewayConfig {
+  fastReadOnlyMode?: RemoteFastReadOnlyMode;
+  fastConflictProbeUrl?: string;
+  fastServerScript?: string;
   enabled: boolean;
   host: string;
   port: number;
@@ -126,7 +140,14 @@ export interface RemoteGatewayConfig {
   allowRemoteDsh?: boolean;
 }
 
+export interface PstackConfig {
+  enabled: boolean;
+  rootPath?: string;
+  maxInjectedBytes: number;
+}
+
 export interface HubConfig {
+  pstack?: PstackConfig;
   host: string;
   port: number;
   localToken: string;

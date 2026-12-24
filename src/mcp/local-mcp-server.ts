@@ -1,3 +1,5 @@
+import type { PstackRegistry } from '../skills/pstack-registry.js';
+import { registerPstackTools } from './pstack-tools.js';
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -127,12 +129,13 @@ function registerWorkerToolSet(
         mode: z
           .enum(['precheck', 'readonly_research', 'execute'])
           .describe('precheck/readonly_research run read-only; execute allows scoped workspace edits'),
+        pstack: z.string().min(1).max(128).optional().describe("pstack workflow, playbook or auto"),
         prompt: z.string().min(1).describe(`Clear task instruction for ${label}`),
         idempotencyKey: z.string().min(1).optional().describe('Optional deduplication key'),
         model: z.string().min(1).optional().describe(`Optional ${label} model override`),
       },
     },
-    async ({ projectId, mode, prompt, idempotencyKey, model }) => {
+    async ({ projectId, mode, prompt, pstack, idempotencyKey, model }) => {
       try {
         const result = taskManager.submitTask({
           worker,
@@ -140,6 +143,7 @@ function registerWorkerToolSet(
           projectId,
           mode,
           prompt,
+          pstack,
           idempotencyKey,
           model,
         });
@@ -316,18 +320,20 @@ function registerWorkerToolSet(
       annotations: MUTATING_ANNOTATIONS,
       inputSchema: {
         taskId: z.string().min(1).describe('Existing task ID with threadId'),
+        pstack: z.string().min(1).max(128).optional().describe("pstack workflow, playbook or auto"),
         prompt: z.string().min(1).describe('Follow-up instruction'),
         mode: z.enum(['precheck', 'readonly_research', 'execute']).optional(),
         model: z.string().min(1).optional(),
       },
     },
-    async ({ taskId, prompt, mode, model }) => {
+    async ({ taskId, prompt, pstack, mode, model }) => {
       try {
         assertTaskWorker(taskId);
         const task = taskManager.followupTask({
           origin,
           taskId,
           prompt,
+          pstack,
           mode,
           model,
         });
@@ -457,6 +463,7 @@ export function registerDshTools(
 }
 
 export interface LocalMcpHandlerOptions {
+  pstackRegistry?: PstackRegistry;
   localToken: string;
   taskManager: TaskManager;
   sandbox: IFileSandbox;
@@ -647,6 +654,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
       version: '0.1.0',
     });
     const monitorUrl = options.getMonitorUrl();
+    registerPstackTools(mcpServer, options.pstackRegistry, options.store, 'antigravity');
     registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'antigravity', monitorUrl);
     if (options.taskManager.hasWorker('dsh')) {
       registerDshTools(mcpServer, options.taskManager, 'antigravity', monitorUrl);

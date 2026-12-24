@@ -1,3 +1,4 @@
+import type { PstackRegistry } from '../skills/pstack-registry.js';
 import { timingSafeEqual } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -6,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { ProjectConfigSchema, removeProjectFromConfigFile, upsertProjectInConfigFile, validateProjectRootForRegistration } from '../config.js';
 import type { ApprovalDecision, AutoApproveScope, CollabMode, IFileSandbox, IOAuthServer, IOpsRunner, ITaskStore, TaskStatus, WorkerKind } from '../types.js';
+import { RemoteFastUpdateSchema } from '../config.js';
+import type { RemoteFastBridge } from '../mcp/remote-fast-bridge.js';
 import { ALLOWED_NPM_ACTIONS } from './ops-runner.js';
 import type { TaskManager } from '../orchestrator/task-manager.js';
 import { DivisionPolicyUpdateSchema } from '../policy/division-policy.js';
@@ -134,6 +137,7 @@ const modeDescriptions: Record<CollabMode, [string, string]> = {
 const taskSubmissionSchema = z.object({
   projectId: z.string().trim().min(1),
   mode: z.enum(['precheck', 'readonly_research', 'execute']),
+  pstack: z.string().min(1).max(128).optional(),
   prompt: z.string().trim().min(1),
   worker: z.enum(['codex', 'dsh']).optional(),
   model: z.string().trim().min(1).optional(),
@@ -141,6 +145,7 @@ const taskSubmissionSchema = z.object({
 });
 
 export interface UiApiRoutesOptions {
+  pstackRegistry?: PstackRegistry;
   boundHost: string;
   remotePort?: number;
   localToken: string;
@@ -149,6 +154,7 @@ export interface UiApiRoutesOptions {
   sandbox: IFileSandbox;
   store?: ITaskStore;
   configPath?: string;
+  remoteFastBridge?: RemoteFastBridge;
   opsRunner?: IOpsRunner;
   oauthServer?: IOAuthServer;
   remoteInfo?: {
@@ -213,7 +219,8 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
 
     const workerAction = /^\/api\/workers\/([^/]+)\/([^/]+)$/.exec(pathname);
     const projectRemoval = /^\/api\/projects\/([^/]+)$/.exec(pathname);
-    const workbenchRequest = (method === 'GET' && ['/api/collab-mode', '/api/division-policy', '/api/env'].includes(pathname))
+    const workbenchRequest = (pathname === '/api/remote-fast' && (method === 'GET' || method === 'POST'))
+      || (method === 'GET' && ['/api/collab-mode', '/api/division-policy', '/api/env', '/api/pstack'].includes(pathname))
       || (method === 'POST' && (workerAction || ['/api/collab-mode', '/api/division-policy', '/api/projects', '/api/tasks', '/api/ops/npm'].includes(pathname)))
       || (method === 'DELETE' && projectRemoval);
     if (workbenchRequest) {
@@ -226,7 +233,22 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
       const actor = 'desktop-ui';
       let errorStatus = 500;
       try {
-        if (method === 'GET' && pathname === '/api/division-policy') {
+        if (pathname === '/api/pstack') {
+          writeJson(res, 200, { pstack: options.pstackRegistry?.getSummary() ?? { available: false } });
+          return true;
+        }
+        if (pathname === '/api/remote-fast') {
+          const bridge = options.remoteFastBridge;
+          if (!bridge) throw new Error('Remote fast unavailable');
+          if (method === 'GET') {
+            writeJson(res, 200, { remoteFast: await bridge.getStatus({ forceProbe: url.searchParams.get('refresh') === '1' }) });
+          } else {
+            errorStatus = 400;
+            const update = RemoteFastUpdateSchema.parse(await readJsonBody(req));
+            errorStatus = 500;
+            writeJson(res, 200, { ok: true, remoteFast: await bridge.updateConfig(update, configPath, actor) });
+          }
+        } else if (method === 'GET' && pathname === '/api/division-policy') {
           writeJson(res, 200, { policy: taskManager.getDivisionPolicy(), presets: taskManager.listDivisionPresets(),
             syncedAgentsFiles: taskManager.getSyncedAgentsFiles() });
         } else if (method === 'GET' && pathname === '/api/collab-mode') {
@@ -302,8 +324,12 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
 
     if (method === 'GET' && pathname === '/api/health') {
       const health = options.taskManager.getHealthSummary();
+      const { available = false, workflowCount = 0, playbookCount = 0 } = options.pstackRegistry?.getSummary() ?? {};
+      const fast = await options.remoteFastBridge?.getStatus();
       writeJson(res, 200, {
         ...health,
+        pstack: { available, workflowCount, playbookCount },
+        remoteFast: fast && { mode: fast.mode, effectiveExposed: fast.effectiveExposed, reason: fast.reason },
         remoteEnabled: Boolean(options.remoteInfo?.enabled),
         remotePublicUrl: options.remoteInfo?.publicBaseUrl ?? null,
         activeOAuthTokensCount: options.oauthServer ? options.oauthServer.countActiveTokens() : 0,

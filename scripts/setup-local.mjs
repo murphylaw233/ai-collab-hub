@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,6 +74,15 @@ function main() {
   ensureDir(join(PLUGIN_DEST_DIR, 'rules'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'dsh-collab'));
+  ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'pstack'));
+  copyFileSync(
+    join(PLUGIN_SRC_DIR, 'skills', 'pstack', 'SKILL.md'),
+    join(PLUGIN_DEST_DIR, 'skills', 'pstack', 'SKILL.md')
+  );
+  const pstack = join(PROJECT_ROOT, 'skills', 'pstack');
+  if (existsSync(pstack)) {
+    cpSync(pstack, join(homedir(), '.codex', 'skills', 'pstack'), { recursive: true });
+  }
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'collab-orchestrator'));
 
   copyFileSync(join(PLUGIN_SRC_DIR, 'plugin.json'), join(PLUGIN_DEST_DIR, 'plugin.json'));

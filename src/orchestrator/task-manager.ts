@@ -1,3 +1,4 @@
+import type { PstackRegistry } from '../skills/pstack-registry.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { DivisionPolicyManager, formatWorkerPolicyDirective, type DivisionPolicyOptions,
   type DivisionPolicyUpdate } from '../policy/division-policy.js';
@@ -35,6 +36,7 @@ export interface SubmitTaskInput {
   projectId: string;
   mode: TaskMode;
   prompt: string;
+  pstack?: string;
   idempotencyKey?: string;
   model?: string;
 }
@@ -49,6 +51,7 @@ export interface FollowupTaskInput {
   origin: ClientOrigin;
   taskId: string;
   prompt: string;
+  pstack?: string;
   mode?: TaskMode;
   model?: string;
 }
@@ -492,7 +495,8 @@ export class TaskManager {
     private readonly adapter: IWorkerAdapter,
     private readonly config: HubConfig,
     extraAdapters: Partial<Record<WorkerKind, IWorkerAdapter>> = {},
-    divisionPolicyOptions?: DivisionPolicyOptions
+    divisionPolicyOptions?: DivisionPolicyOptions,
+    private readonly pstackRegistry?: PstackRegistry
   ) {
     this.policies = new DivisionPolicyManager(divisionPolicyOptions);
     this.registerAdapter(this.adapter);
@@ -892,7 +896,7 @@ export class TaskManager {
       );
     }
 
-    const promptHash = hashPrompt(worker, input.mode, prompt);
+    const promptHash = hashPrompt(worker, input.mode, input.pstack ? JSON.stringify([prompt, input.pstack]) : prompt);
     const sinceMs = Date.now() - this.config.guardrails.idempotencyCooldownMs;
     const duplicate = this.store.findRecentDuplicateTask({
       worker,
@@ -957,7 +961,7 @@ export class TaskManager {
     this.emitEvent(task.id, 'task_status', { status: task.status, mode: task.mode, worker });
     this.broadcastSnapshot(task.id);
 
-    void this.dispatchInitialTurn(task.id, worker, project.rootPath, project.permissionMode, input.model);
+    void this.dispatchInitialTurn(task.id, worker, project.rootPath, project.permissionMode, input.model, input.pstack);
 
     return {
       task,
@@ -1038,7 +1042,7 @@ export class TaskManager {
     this.emitEvent(task.id, 'task_status', { status: 'RUNNING', followup: true, mode });
     this.broadcastSnapshot(task.id);
 
-    void this.dispatchFollowupTurn(task.id, worker, task.threadId, project.rootPath, mode, prompt, input.model);
+    void this.dispatchFollowupTurn(task.id, worker, task.threadId, project.rootPath, mode, prompt, input.model, input.pstack);
     return updated;
   }
 
@@ -1277,7 +1281,8 @@ export class TaskManager {
     worker: WorkerKind,
     cwd: string,
     permissionMode: 'read_only' | 'docs_write' | 'codex_work',
-    model?: string
+    model?: string,
+    pstack?: string
   ): Promise<void> {
     const initial = this.store.getTask(taskId);
     if (!initial || initial.status === 'CANCELLED') return;
@@ -1321,7 +1326,7 @@ export class TaskManager {
       this.emitEvent(taskId, 'task_status', { status: 'RUNNING', worker });
       this.broadcastSnapshot(taskId);
 
-      await this.startAndRecordTurn(runningTask, worker, threadId, cwd, runningTask.mode, runningTask.prompt, model);
+      await this.startAndRecordTurn(runningTask, worker, threadId, cwd, runningTask.mode, runningTask.prompt, model, pstack);
     } catch (error) {
       this.failTaskFromDispatch(taskId, error);
     }
@@ -1334,7 +1339,8 @@ export class TaskManager {
     cwd: string,
     mode: TaskMode,
     prompt: string,
-    model?: string
+    model?: string,
+    pstack?: string
   ): Promise<void> {
     try {
       const workerAdapter = this.getAdapter(worker);
@@ -1358,7 +1364,7 @@ export class TaskManager {
         this.releaseWriteLock(afterResume?.projectId ?? current.projectId, taskId);
         return;
       }
-      await this.startAndRecordTurn(afterResume, worker, threadId, cwd, mode, prompt, model);
+      await this.startAndRecordTurn(afterResume, worker, threadId, cwd, mode, prompt, model, pstack);
     } catch (error) {
       this.failTaskFromDispatch(taskId, error);
     }
@@ -1371,7 +1377,8 @@ export class TaskManager {
     cwd: string,
     mode: TaskMode,
     prompt: string,
-    model?: string
+    model?: string,
+    pstack?: string
   ): Promise<void> {
     const workerAdapter = this.getAdapter(worker);
     this.resetTurnTimer(task.id);
@@ -1382,6 +1389,7 @@ export class TaskManager {
       mode,
       cwd,
       model: model ?? policy.workers[worker].defaultModel,
+      skillDirective: this.pstackRegistry?.buildWorkerSkillDirective({ worker, mode, prompt, pstack }),
       policyDirective: formatWorkerPolicyDirective(policy, worker),
       useStructuredOutput: true,
     });

@@ -1,0 +1,6 @@
+interface:
+  display_name: "pstack · Codex & DSH"
+  short_description: "通过 Codex、DSH 或 AI Collab Hub 完成开发、排错、方案评审和验证"
+  default_prompt: "用 $pstack 分析当前任务，选择合适的工作流并验证结果。"
+policy:
+  allow_implicit_invocation: true

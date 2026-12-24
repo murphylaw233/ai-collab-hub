@@ -48,6 +48,7 @@ export interface StartThreadResult {
 
 export interface StartTurnInput {
   policyDirective?: string;
+  skillDirective?: string;
   threadId: string;
   prompt: string;
   mode: TaskMode;
@@ -102,7 +103,7 @@ function formatCommand(value: unknown): string | null {
   return null;
 }
 
-export function buildWrappedPrompt(mode: TaskMode, userPrompt: string, policyDirective?: string): string {
+export function buildWrappedPrompt(mode: TaskMode, userPrompt: string, policyDirective?: string, skillDirective?: string): string {
   const modeHeader =
     mode === 'precheck'
       ? [
@@ -127,7 +128,7 @@ export function buildWrappedPrompt(mode: TaskMode, userPrompt: string, policyDir
   const utf8Hint =
     'Windows/PowerShell UTF-8: PYTHONUTF8=1 and PYTHONIOENCODING=utf-8 are set. When running PowerShell on non-ASCII/Chinese paths or text, prefix with "$OutputEncoding=[Text.UTF8Encoding]::new($false); try { [Console]::OutputEncoding=$OutputEncoding } catch {}" and pass "-Encoding utf8" for Get-Content/Set-Content (or use Python).';
 
-  return [`${modeHeader}\n${utf8Hint}`, policyDirective?.trim(), `USER TASK:\n${userPrompt}`]
+  return [`${modeHeader}\n${utf8Hint}`, policyDirective?.trim(), skillDirective, `USER TASK:\n${userPrompt}`]
     .filter(Boolean).join('\n\n');
 }
 
@@ -269,7 +270,7 @@ export class CodexAdapter implements IWorkerAdapter {
       input: [
         {
           type: 'text',
-          text: buildWrappedPrompt(input.mode, input.prompt, input.policyDirective),
+          text: buildWrappedPrompt(input.mode, input.prompt, input.policyDirective, input.skillDirective),
         },
       ],
     };

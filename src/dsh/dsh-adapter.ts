@@ -169,8 +169,8 @@ export function resolveDshModelSelection(
   return null;
 }
 
-export function buildDshWrappedPrompt(mode: TaskMode, userPrompt: string, policyDirective?: string): string {
-  const base = buildWrappedPrompt(mode, userPrompt, policyDirective);
+export function buildDshWrappedPrompt(mode: TaskMode, userPrompt: string, policyDirective?: string, skillDirective?: string): string {
+  const base = buildWrappedPrompt(mode, userPrompt, policyDirective, skillDirective);
   const jsonContract = [
     'FINAL OUTPUT FORMAT (REQUIRED):',
     'Your FINAL assistant message MUST be a single valid JSON object (no surrounding prose or markdown outside the JSON) matching this exact schema:',
@@ -422,8 +422,8 @@ export class DshAdapter implements IWorkerAdapter {
 
     const promptText =
       input.useStructuredOutput !== false
-        ? buildDshWrappedPrompt(input.mode, input.prompt, input.policyDirective)
-        : buildWrappedPrompt(input.mode, input.prompt, input.policyDirective);
+        ? buildDshWrappedPrompt(input.mode, input.prompt, input.policyDirective, input.skillDirective)
+        : buildWrappedPrompt(input.mode, input.prompt, input.policyDirective, input.skillDirective);
 
     // ACP `session/prompt` resolves only when the full turn completes.
     // Dispatch it asynchronously (timeout=0; Hub's TaskManager enforces maxTaskDurationMs)

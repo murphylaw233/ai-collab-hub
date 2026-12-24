@@ -123,7 +123,7 @@ function utf8Prefix(buffer: Buffer, maxBytes: number): string {
 
 type WalkEntry = DirListResult['entries'][number] & { filename: string };
 
-async function* walk(directory: string, relativePath: string, depth: number): AsyncGenerator<WalkEntry> {
+async function* walk(directory: string, relativePath: string, depth: number, root?: string): AsyncGenerator<WalkEntry> {
   if (depth === 0) return;
 
   for await (const entry of await opendir(directory)) {
@@ -133,18 +133,19 @@ async function* walk(directory: string, relativePath: string, depth: number): As
     if (sensitivePath(relative)) continue;
 
     const filename = path.join(directory, entry.name);
+    if (root && path.relative(filename, await resolvePath(root, relative))) continue;
     const info = await lstat(filename);
     if (info.isDirectory()) {
       if (ignoredDirectories.has(entry.name.toLowerCase())) continue;
       yield { name: entry.name, relativePath: relative, kind: 'directory', sizeBytes: null, filename };
-      yield* walk(filename, relative, depth - 1);
+      yield* walk(filename, relative, depth - 1, root);
     } else if (info.isFile() && info.nlink === 1) {
       yield { name: entry.name, relativePath: relative, kind: 'file', sizeBytes: info.size, filename };
     }
   }
 }
 
-async function* textLines(filename: string, sizeBytes: number | undefined) {
+async function readSearchLines(filename: string, sizeBytes: number | undefined) {
   if (sizeBytes === undefined || sizeBytes > maxSearchFileBytes) return;
   const file = await open(filename, 'r');
   try {
@@ -159,9 +160,30 @@ async function* textLines(filename: string, sizeBytes: number | undefined) {
 
     const lines = content.toString('utf8').split(/\r\n|\r|\n/);
     if (lines.at(-1) === '') lines.pop();
-    yield* lines;
+    return lines;
   } finally {
     await file.close();
+  }
+}
+
+export async function* safeSearchFiles(sandbox: IFileSandbox, projectId: string, input: string) {
+  const root = await realpath(sandbox.getProject(projectId).rootPath);
+  const relative = normalizeRelative(input);
+  const target = await sandbox.resolveSafePath(projectId, relative);
+  if (!isWithin(root, target)) throw new Error('Project root changed');
+  const canonical = projectRelative(root, target);
+  if (skippedDirectory(relative) || skippedDirectory(canonical) || path.relative(path.resolve(root, relative), target)) return;
+  const info = await lstat(target);
+  const entries = info.isDirectory() ? walk(target, canonical, Infinity, root)
+    : [{ kind: 'file', relativePath: canonical, filename: target, sizeBytes: info.size }];
+  for await (const entry of entries) {
+    if (entry.kind !== 'file' || entry.sizeBytes === null || entry.sizeBytes > maxSearchFileBytes) continue;
+    const file = await sandbox.resolveSafePath(projectId, entry.relativePath);
+    if (path.relative(entry.filename, file)) continue;
+    const meta = await lstat(file);
+    if (!meta.isFile() || meta.nlink !== 1) continue;
+    const lines = await readSearchLines(file, meta.size);
+    if (lines) yield { path: entry.relativePath, mtime: meta.mtimeMs, lines };
   }
 }
 
@@ -351,7 +373,7 @@ export class FileSandbox implements IFileSandbox {
 
     for await (const entry of files()) {
       let line = 0;
-      for await (const text of textLines(entry.filename, entry.sizeBytes ?? undefined)) {
+      for (const text of await readSearchLines(entry.filename, entry.sizeBytes ?? undefined) ?? []) {
         line++;
         if (!(caseSensitive ? text : text.toLowerCase()).includes(needle)) continue;
         if (result.matches.length === maxMatches) {

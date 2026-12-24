@@ -756,6 +756,24 @@
           <button type="button" class="danger" id="revoke-oauth-btn">吊销全部远端 Token</button>
         </div>
         <div class="env-grid" id="remote-info-grid"></div>
+        <div class="form-grid">
+          <label>远端 fast 只读工具
+            <select id="remote-fast-mode">
+              <option value="off">off · 关闭</option>
+              <option value="on">on · 开启</option>
+              <option value="auto">auto · 自动避让</option>
+            </select>
+          </label>
+          <label>本机冲突探测 URL（可选）
+            <input id="remote-fast-probe-url" type="url" placeholder="http://127.0.0.1:端口">
+          </label>
+        </div>
+        <div class="actions">
+          <button type="button" id="remote-fast-save-btn" disabled>保存设置</button>
+          <button type="button" id="remote-fast-recheck-btn">重新探测</button>
+        </div>
+        <p class="muted small">仅开放项目沙箱内的 3 个只读工具。自动模式检测到本机服务时会隐藏这些工具。切换后可能需要在 Gemini App 刷新 Connected App。</p>
+        <p id="remote-fast-feedback" class="small wrap" role="status" hidden></p>
         <p id="remote-feedback" class="small wrap" role="status" hidden></p>
       </article>
     </section>
@@ -2495,13 +2513,54 @@
       grid.replaceChildren();
       const enabled = Boolean(latestHealth?.remoteEnabled);
       const tokens = latestHealth?.activeOAuthTokensCount ?? 0;
+      const fast = latestHealth?.remoteFast;
+      const reasons = { disabled: '关闭', forced_on: '开启', script_missing: '未找到脚本',
+        conflict_detected: '已检测到冲突', auto_no_conflict: '无冲突，已开启', auto_no_probe_url: '未配置探测，已开启' };
+      const active = enabled && fast?.effectiveExposed;
       grid.append(
         envBox('Remote Gateway (3790)', enabled ? '已启用' : '未启用', enabled ? 'good' : 'idle'),
         envBox('公网入口 URL', latestHealth?.remotePublicUrl ?? '未配置'),
-        envBox('活跃 OAuth Token', String(tokens), tokens > 0 ? 'warn' : 'idle')
+        envBox('活跃 OAuth Token', String(tokens), tokens > 0 ? 'warn' : 'idle'),
+        envBox('远端 fast 只读工具', fast ? fast.mode + ' · ' + reasons[fast.reason] + (enabled ? '' : '（网关未启用）') : '未加载',
+          active ? 'good' : 'idle')
       );
       $('revoke-oauth-btn').disabled = pendingActions.has('oauth-revoke');
     }
+
+    let fastDirty = false;
+    const fastMode = $('remote-fast-mode');
+    const fastProbe = $('remote-fast-probe-url');
+    const fastSave = $('remote-fast-save-btn');
+    const fastCheck = $('remote-fast-recheck-btn');
+    for (const field of [fastMode, fastProbe]) field.addEventListener('input', () => { fastDirty = true; });
+
+    async function refreshRemoteFast(action) {
+      if (fastCheck.disabled) return;
+      fastCheck.disabled = fastSave.disabled = true;
+      const saving = action === 'save';
+      fastMode.disabled = fastProbe.disabled = saving;
+      try {
+        const { remoteFast } = saving
+          ? await post('/api/remote-fast', { mode: fastMode.value, conflictProbeUrl: fastProbe.value.trim() || null, recheck: true })
+          : await requestJson('/api/remote-fast' + (action === 'check' ? '?refresh=1' : ''));
+        if (saving) fastDirty = false;
+        if (!fastDirty) {
+          fastMode.value = remoteFast.mode;
+          fastProbe.value = remoteFast.conflictProbeUrl || '';
+        }
+        if (latestHealth) latestHealth.remoteFast = remoteFast;
+        renderRemoteGatewayCard();
+        if (action) showFeedback($('remote-fast-feedback'), saving ? '设置已保存' : '已按当前生效设置重新探测', false);
+        fastSave.disabled = false;
+      } catch (error) {
+        fastSave.disabled = !fastDirty;
+        showFeedback($('remote-fast-feedback'), error.message, true);
+      } finally {
+        fastCheck.disabled = fastMode.disabled = fastProbe.disabled = false;
+      }
+    }
+    fastSave.addEventListener('click', () => refreshRemoteFast('save'));
+    fastCheck.addEventListener('click', () => refreshRemoteFast('check'));
 
     async function refreshCollabModes() {
       if (launcherMode && !launcherStatus?.hubRunning) {
@@ -2512,6 +2571,7 @@
         return;
       }
       try {
+        void refreshRemoteFast();
         const res = await requestJson('/api/collab-mode');
         collabModeState = res.collabMode;
         collabModesList = res.modes ?? [];

@@ -1,0 +1,1 @@
+Read the current scope and ../../SKILL.md. Use the assigned local guide, preserve the user’s changes, and return concrete results to the parent. Keep review-only work read-only. Do not start other agents or publish anything.

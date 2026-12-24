@@ -1,3 +1,4 @@
+import { createPstackRegistry } from './skills/pstack-registry.js';
 import { createServer, type Server } from 'node:http';
 import { findPackageJSON } from 'node:module';
 import { homedir } from 'node:os';
@@ -8,6 +9,7 @@ import { CodexAdapter } from './codex/codex-adapter.js';
 import { createCodexRpcClient } from './codex/rpc-client.js';
 import { DshAdapter } from './dsh/dsh-adapter.js';
 import { createLocalMcpHandler } from './mcp/local-mcp-server.js';
+import { createRemoteFastBridge } from './mcp/remote-fast-bridge.js';
 import { createRemoteMcpHandler } from './mcp/remote-mcp-server.js';
 import { createOAuthServer } from './oauth/oauth-server.js';
 import { createSqliteOAuthStore } from './oauth/oauth-store.js';
@@ -77,6 +79,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
   };
   const dshAdapter: IWorkerAdapter | undefined =
     options.dshAdapter ?? (dshConfig.enabled ? new DshAdapter(dshConfig) : undefined);
+  const pstackRegistry = createPstackRegistry(config.pstack);
   const taskManager = new TaskManager(
     store,
     sandbox,
@@ -86,7 +89,8 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     {
       policyPath: configPath ? join(dirname(configPath), 'division-policy.json') : undefined,
       ...options.divisionPolicyOptions,
-    }
+    },
+    pstackRegistry
   );
 
   const requireUiToken = options.requireUiToken ?? process.env.HUB_UI_REQUIRE_TOKEN === 'true';
@@ -105,6 +109,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
       : null;
 
   const handleLocalMcp = createLocalMcpHandler({
+    pstackRegistry,
     localToken: config.localToken,
     taskManager,
     sandbox,
@@ -113,7 +118,10 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     getMonitorUrl: () => `${baseUrl()}/ui`,
   });
 
+  const remoteFastBridge = createRemoteFastBridge({ config: config.remote, sandbox, store });
   const handleUiOrApi = createUiApiHandler({
+    pstackRegistry,
+    remoteFastBridge,
     boundHost: config.host,
     remotePort: config.remote.port,
     localToken: config.localToken,
@@ -170,6 +178,8 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
   let remoteServer: Server | null = null;
   if (config.remote.enabled && oauthServer) {
     const handleRemoteMcp = createRemoteMcpHandler({
+      pstackRegistry,
+      remoteFastBridge,
       oauthServer,
       taskManager,
       sandbox,
@@ -277,6 +287,7 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
           remoteServer.closeAllConnections?.();
         });
       }
+      await remoteFastBridge.close();
       await taskManager.shutdown();
       oauthServer?.close();
     },
