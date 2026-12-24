@@ -1,3 +1,4 @@
+import { registerHandoffTools } from './handoff-tools.js';
 import type { PstackRegistry } from '../skills/pstack-registry.js';
 import { registerPstackTools } from './pstack-tools.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -654,6 +655,7 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
       version: '0.1.0',
     });
     const monitorUrl = options.getMonitorUrl();
+    registerHandoffTools(mcpServer, { ...options, origin: 'antigravity', monitorUrl });
     registerPstackTools(mcpServer, options.pstackRegistry, options.store, 'antigravity');
     registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'antigravity', monitorUrl);
     if (options.taskManager.hasWorker('dsh')) {

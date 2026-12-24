@@ -499,6 +499,16 @@ export interface SearchFilesResult {
   truncated: boolean;
 }
 
+export interface GitStatusSnapshot {
+  projectId: string;
+  isGitRepo: boolean;
+  branch: string | null;
+  head: string | null;
+  dirtyCount: number;
+  statusPreview: string[];
+  statusTruncated: boolean;
+}
+
 export interface GitDiffResult {
   projectId: string;
   isGitRepo: boolean;
@@ -537,6 +547,10 @@ export interface IFileSandbox {
     query: string,
     options?: { relativePath?: string; maxMatches?: number; caseSensitive?: boolean }
   ): Promise<SearchFilesResult>;
+  gitStatusSnapshot?(
+    projectId: string,
+    options?: { maxStatusEntries?: number; includeUntracked?: boolean }
+  ): Promise<GitStatusSnapshot>;
   gitStatusAndDiff(
     projectId: string,
     options?: { maxDiffBytes?: number; includeUntracked?: boolean }

@@ -623,7 +623,7 @@ export class TaskManager {
     return found;
   }
 
-  private formatTaskResumeCommand(task: Pick<TaskRecord, 'worker' | 'threadId'>): string | null {
+  formatTaskResumeCommand(task: Pick<TaskRecord, 'worker' | 'threadId'>): string | null {
     const worker = task.worker ?? 'codex';
     const workerAdapter = this.adapters.get(worker);
     return workerAdapter

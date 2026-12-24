@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 import type {
   DirListResult,
   GitDiffResult,
+  GitStatusSnapshot,
   IFileSandbox,
   ProjectConfig,
   ProjectSummary,
@@ -386,16 +387,9 @@ export class FileSandbox implements IFileSandbox {
     return result;
   }
 
-  async gitStatusAndDiff(
-    projectId: string,
-    { maxDiffBytes = 49152, includeUntracked = true } = {},
-  ): Promise<GitDiffResult> {
-    integerAtLeast(maxDiffBytes, 0, 'maxDiffBytes');
+  private async readGitStatus(projectId: string, includeUntracked: boolean, maxDiffBytes = 0) {
     const cwd = await realpath(this.getProject(projectId).rootPath);
     const executable = await gitExecutable(cwd);
-    const result: GitDiffResult = {
-      projectId, isGitRepo: false, branch: null, statusPorcelain: '', diff: '', truncated: false,
-    };
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^git_/i.test(key)));
     env.LC_ALL = 'C';
     const config = ['--no-pager', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false'];
@@ -412,13 +406,13 @@ export class FileSandbox implements IFileSandbox {
 
     try {
       const { stdout } = await git(['rev-parse', '--is-inside-work-tree']);
-      if (stdout.toString().trim() !== 'true') return result;
+      if (stdout.toString().trim() !== 'true') return null;
       const topLevel = await git(['rev-parse', '--show-toplevel']);
       const worktree = await realpath(topLevel.stdout.toString().replace(/\r?\n$/, ''));
       if (!isWithin(worktree, cwd)) throw new Error('Git worktree does not contain the project root');
     } catch (error) {
       const stderr = (error as { stderr?: Buffer }).stderr;
-      if (errorCode(error) === 128 && stderr?.toString().includes('not a git repository')) return result;
+      if (errorCode(error) === 128 && stderr?.toString().includes('not a git repository')) return null;
       throw error;
     }
 
@@ -437,6 +431,44 @@ export class FileSandbox implements IFileSandbox {
       config.push('-c', key + (key.endsWith('.required') ? '=false' : '='));
     }
 
+    const [head, branch, status] = await Promise.all([
+      optionalGit(['rev-parse', '--verify', '--quiet', '--short', 'HEAD']),
+      optionalGit(['symbolic-ref', '--quiet', '--short', 'HEAD']),
+      git([
+        'status', '--porcelain', '--no-renames', '--ignore-submodules=all',
+        includeUntracked ? '--untracked-files=all' : '--untracked-files=no', '--', '.', ...gitExclusions,
+      ]),
+    ]);
+
+    return { git, head, branch, status };
+  }
+
+  async gitStatusSnapshot(
+    projectId: string,
+    { maxStatusEntries = 30, includeUntracked = true } = {},
+  ): Promise<GitStatusSnapshot> {
+    integerAtLeast(maxStatusEntries, 0, 'maxStatusEntries');
+    const repo = await this.readGitStatus(projectId, includeUntracked);
+    const entries = repo?.status.stdout.toString().split(/\r?\n/).filter(Boolean) ?? [];
+    return {
+      projectId, isGitRepo: !!repo, branch: repo?.branch || null, head: repo?.head || null,
+      dirtyCount: entries.length, statusPreview: entries.slice(0, maxStatusEntries),
+      statusTruncated: entries.length > maxStatusEntries,
+    };
+  }
+
+  async gitStatusAndDiff(
+    projectId: string,
+    { maxDiffBytes = 49152, includeUntracked = true } = {},
+  ): Promise<GitDiffResult> {
+    integerAtLeast(maxDiffBytes, 0, 'maxDiffBytes');
+    const result: GitDiffResult = {
+      projectId, isGitRepo: false, branch: null, statusPorcelain: '', diff: '', truncated: false,
+    };
+    const repo = await this.readGitStatus(projectId, includeUntracked, maxDiffBytes);
+    if (!repo) return result;
+    const { git, head, branch, status } = repo;
+
     async function diff(args: string[]): Promise<Buffer> {
       try {
         return (await git([
@@ -452,15 +484,6 @@ export class FileSandbox implements IFileSandbox {
         throw error;
       }
     }
-
-    const [head, branch, status] = await Promise.all([
-      optionalGit(['rev-parse', '--verify', '--quiet', 'HEAD']),
-      optionalGit(['symbolic-ref', '--quiet', '--short', 'HEAD']),
-      git([
-        'status', '--porcelain', '--no-renames', '--ignore-submodules=all',
-        includeUntracked ? '--untracked-files=all' : '--untracked-files=no', '--', '.', ...gitExclusions,
-      ]),
-    ]);
 
     const changes = head ? await diff(['HEAD']) : Buffer.concat([await diff(['--cached']), await diff([])]);
     // Git can emit non-UTF-8 file contents. Budget the bytes of the returned text.

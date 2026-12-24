@@ -9,6 +9,7 @@ Use $pstack followed by the name and your task. One guide at a time.
 - [arena](workflows/arena/guide.md)
 - [automate-me](workflows/automate-me/guide.md)
 - [benchmark-checklist](workflows/benchmark-checklist/guide.md)
+- [collab-handoff](workflows/collab-handoff/guide.md)
 - [blast-radius](workflows/blast-radius/guide.md)
 - [bro](workflows/bro/guide.md)
 - [correct](workflows/correct/guide.md)

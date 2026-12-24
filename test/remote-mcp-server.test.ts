@@ -180,7 +180,7 @@ async function callFileTool(client: Client, name: string, args: Record<string, u
 }
 
 const readOnlyToolNames = [
-  'project_list', 'codex_submit', 'codex_wait', 'codex_status', 'codex_result',
+  'project_list', 'project_handoff_snapshot', 'codex_submit', 'codex_wait', 'codex_status', 'codex_result',
   'codex_followup', 'codex_interrupt', 'codex_list_tasks',
   'fs_list_dir', 'fs_read_lines', 'fs_search', 'fs_git_diff',
 ];
@@ -210,7 +210,7 @@ test('authenticates stateless MCP calls, guards reads, audits calls, and enforce
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), readOnlyToolNames.toSorted());
   const expectedReadOnlyTools = new Set([
-    'project_list', 'codex_wait', 'codex_status', 'codex_result', 'codex_list_tasks',
+    'project_list', 'project_handoff_snapshot', 'codex_wait', 'codex_status', 'codex_result', 'codex_list_tasks',
     'fs_list_dir', 'fs_read_lines', 'fs_search', 'fs_git_diff',
   ]);
   for (const tool of tools) {

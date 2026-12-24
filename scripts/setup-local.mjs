@@ -74,6 +74,11 @@ function main() {
   ensureDir(join(PLUGIN_DEST_DIR, 'rules'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts'));
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'dsh-collab'));
+  ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'collab-handoff'));
+  copyFileSync(
+    join(PLUGIN_SRC_DIR, 'skills', 'collab-handoff', 'SKILL.md'),
+    join(PLUGIN_DEST_DIR, 'skills', 'collab-handoff', 'SKILL.md')
+  );
   ensureDir(join(PLUGIN_DEST_DIR, 'skills', 'pstack'));
   copyFileSync(
     join(PLUGIN_SRC_DIR, 'skills', 'pstack', 'SKILL.md'),

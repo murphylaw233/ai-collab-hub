@@ -1,3 +1,4 @@
+import { registerHandoffTools } from './handoff-tools.js';
 import type { PstackRegistry } from '../skills/pstack-registry.js';
 import { registerPstackTools, READ_ONLY_ANNOTATIONS } from './pstack-tools.js';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -210,6 +211,7 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
     });
     try {
       const monitorUrl = options.getMonitorUrl();
+      registerHandoffTools(mcpServer, { ...options, origin: 'gemini_app', monitorUrl });
       registerPstackTools(mcpServer, options.pstackRegistry, options.store, 'gemini_app');
       registerCodexTools(mcpServer, options.taskManager, options.sandbox, 'gemini_app', monitorUrl);
       if (options.allowRemoteDsh && options.taskManager.hasWorker('dsh')) {
