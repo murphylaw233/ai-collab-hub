@@ -298,12 +298,12 @@ export class DshAcpClient implements ICodexRpcClient {
     return this.stderrLines.slice();
   }
 
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const session = this.session;
     if (!session?.ready || session.closed) {
       return Promise.reject(new Error('DSH ACP is not initialized'));
     }
-    return this.sendRequest<T>(session, method, params, timeoutMs);
+    return this.sendRequest<T>(session, method, params, timeoutMs, signal);
   }
 
   notify(method: string, params?: unknown): void {
@@ -382,7 +382,8 @@ export class DshAcpClient implements ICodexRpcClient {
     session: AcpSession,
     method: string,
     params: unknown,
-    timeoutMs?: number
+    timeoutMs?: number,
+    signal?: AbortSignal
   ): Promise<T> {
     const id = this.nextId++;
     const effectiveTimeout = timeoutMs ?? this.options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -392,6 +393,15 @@ export class DshAcpClient implements ICodexRpcClient {
         resolve: (value) => resolveReq(value as T),
         reject: rejectReq,
       };
+      if (signal) {
+        const abort = () => {
+          if (entry.timer) clearTimeout(entry.timer);
+          session.pending.delete(id);
+          rejectReq(signal.reason);
+        };
+        if (signal.aborted) return abort();
+        signal.addEventListener('abort', abort, { once: true });
+      }
       if (effectiveTimeout > 0) {
         entry.timer = setTimeout(() => {
           session.pending.delete(id);

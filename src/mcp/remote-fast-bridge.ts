@@ -77,12 +77,12 @@ function matcher(q: z.infer<typeof query>) {
   };
 }
 
-async function search(sandbox: IFileSandbox, projectId: string, q: z.infer<typeof query>, budget: number) {
+async function search(sandbox: IFileSandbox, projectId: string, q: z.infer<typeof query>, budget: number,
+  signal: AbortSignal) {
   const match = matcher(q);
   const hits: { path: string; mtime: number; rows: string[] }[] = [];
-  const deadline = Date.now() + 30_000;
-  for await (const file of safeSearchFiles(sandbox, projectId, q.path)) {
-    if (Date.now() > deadline) throw new Error('Search timeout');
+  for await (const file of safeSearchFiles(sandbox, projectId, q.path, signal)) {
+    signal.throwIfAborted();
     const indices = match(file.path, file.lines);
     if (!indices.length) continue;
     const rows = [];
@@ -171,7 +171,7 @@ export class RemoteFastBridge {
   }
 
   private async invoke(name: FileTool, args: Record<string, unknown>): Promise<CallToolResult> {
-    if (!await this.shouldExpose()) throw new Error('Remote fast unavailable');
+    if (!await this.shouldExpose() || this.closed) throw new Error('Remote fast unavailable');
     if (this.options.invoker) return this.options.invoker(name, args);
     if (!this.ready) {
       const client = this.client = new Client({ name: 'hub-remote-fast', version: '1' });
@@ -189,6 +189,10 @@ export class RemoteFastBridge {
       });
     }
     const client = await this.ready;
+    if (this.closed) {
+      await client.close();
+      throw new Error('Remote fast unavailable');
+    }
     return CallToolResultSchema.parse(await client.callTool({ name, arguments: args }, undefined, { timeout: 30_000 }));
   }
 
@@ -231,10 +235,30 @@ export class RemoteFastBridge {
         queries: z.array(query).min(1).max(20), maxChars: z.number().int().min(500).max(8500).default(8500),
       }),
     }, async ({ projectId, queries, maxChars }) => {
-      if (!await this.shouldExpose()) throw new Error('Remote fast unavailable');
+      const controller = new AbortController();
+      const { signal } = controller;
+      const timer = setTimeout(() => controller.abort(new Error('Search timeout')), 15_000);
       const budget = Math.floor(maxChars / queries.length) - 10;
-      const results = await Promise.all(queries.map(async (q, i) =>
-        '#' + (i + 1) + '\n' + await search(sandbox, projectId, q, budget)));
+      const results: string[] = [];
+      let next = 0;
+      async function worker() {
+        while (next < queries.length) {
+          signal.throwIfAborted();
+          const i = next++;
+          results[i] = '#' + (i + 1) + '\n' + await search(sandbox, projectId, queries[i], budget, signal);
+        }
+      }
+      try {
+        if (!await this.shouldExpose() || this.closed) throw new Error('Remote fast unavailable');
+        signal.throwIfAborted();
+        await Promise.race([
+          Promise.all(Array.from({ length: Math.min(4, queries.length) }, worker)),
+          new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true })),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+      }
       return { content: [{ type: 'text' as const, text: results.join('\n').slice(0, maxChars) }] };
     });
 

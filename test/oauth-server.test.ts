@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -18,10 +19,11 @@ const verifier = 'a'.repeat(43);
 const challenge = createHash('sha256').update(verifier).digest('base64url');
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 
-async function start(t: TestContext, overrides: Partial<RemoteGatewayConfig> = {}) {
+async function start(t: TestContext, overrides: Partial<RemoteGatewayConfig> = {},
+  options: Omit<Parameters<typeof createOAuthServer>[0], 'store' | 'config'> = {}) {
   const store = createSqliteOAuthStore(':memory:');
   const server = createOAuthServer({
-    store,
+    store, ...options,
     config: {
       enabled: true, host: '127.0.0.1', port: 3790, publicBaseUrl, ownerPassphrase,
       allowedRedirectUriPrefixes: ['https://client.example.test/callback', 'http://localhost:'],
@@ -195,7 +197,7 @@ test('preserves opaque state through consent and rotates and revokes hashed toke
   assert.notEqual(next.refresh_token, tokens.refresh_token);
   assert.notEqual(next.access_token, tokens.access_token);
   assert.equal(server.verifyAccessToken('Bearer ' + tokens.access_token), null);
-  await expectError(await post('/oauth/token', refresh), 400, 'invalid_grant');
+  assert.equal((await post('/oauth/token', refresh)).status, 200);
 
   const otherClient = await (await register()).json();
   assert.equal((await post('/oauth/revoke', { client_id: otherClient.client_id, token: next.access_token })).status, 200);
@@ -212,6 +214,72 @@ test('preserves opaque state through consent and rotates and revokes hashed toke
   assert.equal(server.revokeAllTokens(), 1);
   assert.equal(server.countActiveTokens(), 0);
   assert.equal(server.verifyAccessToken('Bearer ' + active.access_token), null);
+});
+
+for (const replay of ['late', 'wrong client', 'revoked'] as const) {
+  test('refresh retry at 30s succeeds and revokes the family on replay - ' + replay, async t => {
+    let now = Date.now();
+    const { post, register, consent, server, store } = await start(t, {}, { now: () => now });
+    const { client_id } = await (await register()).json();
+    const other = await (await register()).json();
+    const code = getCode(await (await consent(client_id)).submit());
+    const original = await (await post('/oauth/token', {
+      grant_type: 'authorization_code', client_id, code, redirect_uri: redirectUri, code_verifier: verifier,
+    })).json();
+    const refresh = { grant_type: 'refresh_token', client_id, refresh_token: original.refresh_token };
+    const first = await (await post('/oauth/token', refresh)).json();
+    now += 30_000;
+    const retry = await (await post('/oauth/token', refresh)).json();
+    const family = store.getTokenByRefreshHash(sha256(original.refresh_token))!.familyId;
+    assert.notEqual(first.refresh_token, retry.refresh_token);
+    for (const pair of [first, retry]) {
+      assert(server.verifyAccessToken('Bearer ' + pair.access_token));
+      assert.equal(store.getTokenByRefreshHash(sha256(pair.refresh_token))!.familyId, family);
+    }
+    if (replay === 'late') now++;
+    if (replay === 'wrong client') refresh.client_id = other.client_id;
+    if (replay === 'revoked') server.revokeAllTokens();
+    await expectError(await post('/oauth/token', refresh), 400, 'invalid_grant');
+    for (const pair of [first, retry, original]) {
+      assert.equal(server.verifyAccessToken('Bearer ' + pair.access_token), null);
+      await expectError(await post('/oauth/token', { ...refresh, client_id, refresh_token: pair.refresh_token }),
+        400, 'invalid_grant');
+    }
+  });
+}
+
+test('escapes the client and redirect on initial and failed consent', async t => {
+  const clientId = 'client<&>';
+  const uri = redirectUri + '&x=<script>';
+  const { consent } = await start(t, { staticClient: { clientId, redirectUris: [uri] } });
+  const form = await consent(clientId, { redirect_uri: uri });
+  const failed = await form.submit({ passphrase: 'wrong' });
+  assert.equal(failed.status, 401);
+  for (const html of [form.html, await failed.text()]) {
+    assert(html.includes('client_id <code>client&lt;&amp;&gt;</code>'));
+    assert(html.includes('redirect_uri <code>' + redirectUri + '&amp;x=&lt;script&gt;</code>'));
+  }
+  assert.equal((await form.submit()).status, 302);
+});
+
+test('limits each OAuth endpoint independently using a sliding minute', async t => {
+  let now = Date.now();
+  const { post, request, register } = await start(t, {}, {
+    now: () => now, rateLimits: { register: 2, token: 1, authorize: 1, revoke: 1 },
+  });
+  assert.equal((await register()).status, 201);
+  now += 20_000;
+  assert.equal((await register()).status, 201);
+  const limited = await register();
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get('retry-after'), '40');
+  for (const call of [() => request('/oauth/authorize'), () => post('/oauth/token', {}), () => post('/oauth/revoke', {})]) {
+    assert.notEqual((await call()).status, 429);
+    assert.equal((await call()).status, 429);
+  }
+  now += 40_000;
+  assert.equal((await register()).status, 201);
+  assert.equal((await register()).status, 429);
 });
 
 test('uses a seeded static confidential client and supports both client secret methods', async t => {
@@ -281,6 +349,34 @@ test('locks out the peer IP after five incorrect owner passphrases', async t => 
   assert(Number(locked.headers.get('retry-after')) > 0);
 });
 
+test('migrates a legacy token twice without losing its refresh grant', t => {
+  const root = mkdtempSync(join(tmpdir(), 'oauth-migrate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const path = join(root, 'legacy.sqlite');
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE oauth_tokens (
+    id TEXT PRIMARY KEY, client_id TEXT, scope TEXT, resource TEXT, access_token_hash TEXT,
+    refresh_token_hash TEXT, access_expires_at INTEGER, refresh_expires_at INTEGER, revoked_at INTEGER, created_at INTEGER
+  )`);
+  db.prepare('INSERT INTO oauth_tokens VALUES (?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?)').run(
+    'legacy', 'client', 'mcp:tools', sha256('access'), sha256('refresh'), 100, 200, 0);
+  db.close();
+  for (let i = 0; i < 2; i++) {
+    const store = createSqliteOAuthStore(path);
+    try {
+      const token = store.getTokenByRefreshHash(sha256('refresh'))!;
+      assert.equal(token.familyId, 'legacy');
+      assert.equal(token.rotatedAt, null);
+      if (i === 1) {
+        const rotated = store.rotateRefreshToken({ oldTokenId: token.id, nowMs: 50, newToken: {
+          ...token, id: 'next', accessTokenHash: sha256('next'), refreshTokenHash: sha256('next refresh'),
+        } });
+        assert.equal(rotated.familyId, 'legacy');
+      }
+    } finally { store.close(); }
+  }
+});
+
 test('rolls back failed rotation and retains refreshable tokens during expiry cleanup', t => {
   const store = createSqliteOAuthStore(':memory:');
   t.after(() => store.close());
@@ -311,7 +407,7 @@ test('rolls back failed rotation and retains refreshable tokens during expiry cl
     accessExpiresAt: now + 60_000,
   };
   assert.equal(store.rotateRefreshToken({ oldTokenId: token.id, newToken: replacement }).id, replacement.id);
-  assert.throws(() => store.rotateRefreshToken({ oldTokenId: token.id, newToken: replacement }), InvalidRefreshTokenError);
+  assert.throws(() => store.rotateRefreshToken({ oldTokenId: token.id, newToken: replacement, nowMs: now + 45_000 }), InvalidRefreshTokenError);
   assert.equal(store.purgeExpired(now + 60_000), 2);
 });
 

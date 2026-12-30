@@ -44,8 +44,8 @@ async function fixture(t: TestContext, overrides = {}) {
   return { launcher, url, post, status, hubPort, hubEntry, root };
 }
 
-async function until(predicate: () => boolean | Promise<boolean>) {
-  const deadline = Date.now() + 5000;
+async function until(predicate: () => boolean | Promise<boolean>, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
   while (!(await predicate())) {
     assert.ok(Date.now() < deadline, 'timed out waiting for fixture state');
     await delay(20);
@@ -252,15 +252,21 @@ test('Hub CLI receives private IPC shutdown and exits successfully', async t => 
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
   });
   const exited = once(child, 'exit');
-  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exited; });
   let output = '';
   assert.ok(child.stdout && child.stderr);
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.resume();
-  await until(() => output.includes('Hub started'));
-  child.send({ type: 'hub:shutdown' });
-  await until(() => child.exitCode !== null);
-  assert.deepEqual(await exited, [0, null]);
+  try {
+    // Cold tsx startup can exceed five seconds under parallel test load on Windows.
+    await until(() => output.includes('Hub started'), 20_000);
+    child.send({ type: 'hub:shutdown' });
+    await until(() => child.exitCode !== null);
+    assert.deepEqual(await exited, [0, null]);
+  } finally {
+    // Release SQLite before the fixture's directory cleanup runs.
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
+  }
   assert.match(output, /Received IPC, shutting down/);
 });
 
@@ -332,6 +338,16 @@ test('launcher enforces X-Hub-Token on all /launcher/* routes when HUB_UI_REQUIR
 
   // Valid token -> succeeds (status & env return 200)
   const validHeaders = { ...mutation, 'X-Hub-Token': 'launcher-secret-token' };
+  mkdirSync(join(f.root, 'node_modules'));
+  writeFileSync(f.hubEntry, mockHub.replaceAll('fixture-token', 'launcher-secret-token'));
+  const control = (action: string) => fetch(f.url + '/launcher/hub/' + action, {
+    method: 'POST', headers: validHeaders, body: '{}',
+  });
+  assert.equal((await control('start')).status, 200);
+  const stopped = await control('stop');
+  assert.equal(stopped.status, 200);
+  assert.equal((await stopped.json()).stopped, true);
+  assert.equal((await control('start')).status, 200);
   assert.equal(
     (await fetch(f.url + '/launcher/status', { headers: { 'X-Hub-Token': 'launcher-secret-token' } })).status,
     200
@@ -350,4 +366,6 @@ test('launcher enforces X-Hub-Token on all /launcher/* routes when HUB_UI_REQUIR
     ).status,
     400
   );
+  await f.launcher.stop();
+  assert.equal(readFileSync(join(f.root, 'cleanup'), 'utf8').trim().split('\n').length, 2);
 });

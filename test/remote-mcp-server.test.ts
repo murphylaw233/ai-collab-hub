@@ -105,7 +105,7 @@ async function start(t: TestContext, allowRemoteDocsWrite: boolean) {
   const address = http.address();
   assert(address && typeof address === 'object');
   const baseUrl = 'http://127.0.0.1:' + address.port;
-  return { request: (path: string, init?: RequestInit) => fetch(baseUrl + path, init), baseUrl, client, oauthServer, store, workspace };
+  return { request: (path: string, init?: RequestInit) => fetch(baseUrl + path, init), baseUrl, client, oauthServer, taskManager, store, workspace };
 }
 
 async function connect({ request, baseUrl, client }: Awaited<ReturnType<typeof start>>) {
@@ -197,7 +197,8 @@ test('authenticates stateless MCP calls, guards reads, audits calls, and enforce
 
   const get = await request('/mcp/remote', { headers });
   assert.equal(get.status, 405);
-  assert.equal(get.headers.get('allow'), 'POST');
+  assert.equal(get.headers.get('allow'), 'POST, DELETE');
+  assert.equal((await request('/mcp/remote', { headers, method: 'DELETE' })).status, 204);
   assert(await get.json());
   for (const [body, status] of [['{', 400], ['"' + 'é'.repeat(1024 * 1024) + '"', 413]] as const) {
     const response = await request('/mcp/remote', {
@@ -286,4 +287,37 @@ test('registers document writes only when enabled and confines them to docs', as
   assert(logs.every(log => log.action === 'fs_write_doc' && log.projectId === projectId
     && log.origin === 'gemini_app' && log.actor === 'gemini_app'));
   assert(!JSON.stringify(logs).includes(content));
+});
+
+test('disconnecting a remote wait leaves the running task available for another poll', { timeout: 30000 }, async t => {
+  const fixture = await start(t, false);
+  const { store, taskManager, request, client } = fixture;
+  const headers = await connect(fixture);
+  const taskId = 'recoverable';
+  store.createTask({ id: taskId, projectId, prompt: 'poll', promptHash: 'poll', origin: 'gemini_app', mode: 'precheck' });
+  store.updateTask(taskId, { status: 'RUNNING' });
+  const wait = taskManager.waitTask.bind(taskManager);
+  let notify!: (timeout: number) => void;
+  const entered = new Promise<number>(resolve => { notify = resolve; });
+  taskManager.waitTask = (id, timeout, cursor) => {
+    notify(timeout!);
+    return wait(id, 500, cursor);
+  };
+  const abort = new AbortController();
+  const pending = request('/mcp/remote', {
+    method: 'POST', signal: abort.signal,
+    headers: { ...headers, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 8, method: 'tools/call',
+      params: { name: 'codex_wait', arguments: { taskId } } }),
+  });
+  assert.equal(await entered, 8000);
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  taskManager.waitTask = wait;
+  const poll = await client.callTool({ name: 'codex_wait', arguments: { taskId, timeoutMs: 500, afterSeq: 0 } });
+  const data = toolData<Record<string, unknown>>(CallToolResultSchema.parse(poll));
+  assert.equal(data.status, 'RUNNING');
+  assert.equal(data.retryable, true);
+  assert.equal(data.resumeHint, 'Call codex_wait again with taskId and afterSeq=' + data.lastSeq);
+  assert.equal(store.getTask(taskId)?.status, 'RUNNING');
 });

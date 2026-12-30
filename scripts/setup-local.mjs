@@ -92,24 +92,10 @@ function main() {
 
   copyFileSync(join(PLUGIN_SRC_DIR, 'plugin.json'), join(PLUGIN_DEST_DIR, 'plugin.json'));
   const destAgentsPath = join(PLUGIN_DEST_DIR, 'rules', 'AGENTS.md');
-  let nextAgents = readFileSync(join(PLUGIN_SRC_DIR, 'rules', 'AGENTS.md'), 'utf8');
-  if (existsSync(destAgentsPath)) {
-    const existingAgents = readFileSync(destAgentsPath, 'utf8');
-    const beginMarker = '<!-- BEGIN HUB-DIVISION-POLICY -->';
-    const endMarker = '<!-- END HUB-DIVISION-POLICY -->';
-    const startIdx = existingAgents.indexOf(beginMarker);
-    const endIdx = existingAgents.indexOf(endMarker);
-    if (
-      startIdx !== -1 &&
-      endIdx > startIdx &&
-      existingAgents.lastIndexOf(beginMarker) === startIdx &&
-      existingAgents.lastIndexOf(endMarker) === endIdx
-    ) {
-      const eol = nextAgents.includes('\r\n') ? '\r\n' : '\n';
-      const policyBlock = existingAgents.slice(startIdx, endIdx + endMarker.length).replace(/\r?\n/g, eol);
-      nextAgents = nextAgents + (nextAgents && !nextAgents.endsWith('\n') ? eol : '') + policyBlock + eol;
-    }
-  }
+  const nextAgents = mergeAgents(
+    readFileSync(join(PLUGIN_SRC_DIR, 'rules', 'AGENTS.md'), 'utf8'),
+    existsSync(destAgentsPath) ? readFileSync(destAgentsPath, 'utf8') : ''
+  );
   writeFileSync(destAgentsPath, nextAgents, 'utf8');
   const skillWaiterScript = join(PLUGIN_DEST_DIR, 'skills', 'codex-collab', 'scripts', 'hub-wait-done.mjs');
   const codexCollabSkill = readFileSync(join(PLUGIN_SRC_DIR, 'skills', 'codex-collab', 'SKILL.md'), 'utf8').replaceAll(
@@ -150,4 +136,12 @@ function main() {
   console.log('[setup-local] localToken length:', hubConfig.localToken.length, 'sha256_prefix:', tokenFingerprint(hubConfig.localToken));
 }
 
-main();
+export function mergeAgents(source, existing) {
+  const blocks = /<!-- BEGIN HUB-DIVISION-POLICY -->(?:(?!<!-- BEGIN HUB-DIVISION-POLICY -->)[\s\S])*?<!-- END HUB-DIVISION-POLICY -->/g;
+  const eol = source.includes('\r\n') ? '\r\n' : '\n';
+  const rules = source.replace(blocks, '').trimEnd();
+  const last = existing.match(blocks)?.at(-1)?.replace(/\r?\n/g, eol);
+  return [rules, last].filter(Boolean).join(eol + eol) + eol;
+}
+
+if (import.meta.main) main();

@@ -147,6 +147,19 @@ function readAuditLog(row: Row): AuditLogRecord {
 /** Synchronous SQLite store for tasks, task events, approvals, and audit logs. */
 export class SqliteTaskStore implements ITaskStore {
   private readonly db: DatabaseSync;
+  private ownerPid: number | null = null;
+
+  private transaction<T>(run: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = run();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
 
   /** Opens or creates the database and initializes the schema on this connection. */
   constructor(dbPath: string) {
@@ -156,7 +169,7 @@ export class SqliteTaskStore implements ITaskStore {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
       if (dbPath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec(SCHEMA);
-      this.ensureMigrations();
+      this.transaction(() => this.ensureMigrations());
     } catch (error) {
       this.db.close();
       throw error;
@@ -174,7 +187,71 @@ export class SqliteTaskStore implements ITaskStore {
     if (!hasWorker) {
       this.db.exec("ALTER TABLE tasks ADD COLUMN worker TEXT NOT NULL DEFAULT 'codex';");
     }
+    if (!columns.some(c => c.name === 'owner_pid')) {
+      this.db.exec('ALTER TABLE tasks ADD COLUMN owner_pid INTEGER');
+    }
+    const conflicts = this.db.prepare(`
+      SELECT id FROM (
+        SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY updated_at DESC, rowid DESC) AS ranking
+        FROM tasks WHERE mode = 'execute' AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')
+      ) WHERE ranking > 1
+    `).all();
+    for (const row of conflicts) this.failOrphan(String(row.id));
+    this.db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_active_execute_project
+      ON tasks(project_id) WHERE mode = 'execute' AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')`);
     this.db.exec('CREATE INDEX IF NOT EXISTS tasks_worker_idx ON tasks (worker);');
+  }
+
+  private failOrphan(id: string): void {
+    this.updateTask(id, {
+      status: 'FAILED', activeTurnId: null, completedAt: Date.now(),
+      lastError: 'Hub restarted before task completed',
+    });
+    this.cancelPendingApprovalsForTask(id);
+  }
+
+  reconcileOrphanedActiveTasks(): void {
+    this.transaction(() => {
+      const rows = this.db.prepare(`SELECT id, owner_pid FROM tasks
+        WHERE status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL')`).all();
+      for (const row of rows) {
+        // Legacy rows have no owner. Never invalidate another live Hub's execute lock.
+        if (row.owner_pid) {
+          try {
+            process.kill(Number(row.owner_pid), 0);
+            continue;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
+          }
+        }
+        this.failOrphan(String(row.id));
+      }
+    });
+    this.ownerPid = process.pid;
+  }
+
+  findActiveDuplicate(projectId: string, worker: TaskRecord['worker'], mode: TaskRecord['mode'], promptHash: string) {
+    const row = this.db.prepare(`SELECT ${TASK_COLUMNS} FROM tasks
+      WHERE project_id = ? AND worker = ? AND mode = ? AND prompt_hash = ?
+        AND status IN ('QUEUED', 'RUNNING', 'WAITING_APPROVAL') LIMIT 1`)
+      .get(projectId, worker ?? 'codex', mode, promptHash);
+    return row ? readTask(row) : null;
+  }
+
+  getLatestEventSeq(taskId: string): number {
+    return Number(this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM task_events WHERE task_id = ?')
+      .get(taskId)!.seq);
+  }
+
+  pruneTerminalHistory(retentionDays = 14) {
+    if (!(retentionDays > 0)) return { deletedEvents: 0, deletedApprovals: 0 };
+    const cutoff = Date.now() - retentionDays * 86_400_000;
+    const expired = `SELECT id FROM tasks WHERE status IN ('COMPLETED','FAILED','CANCELLED') AND completed_at < ?`;
+    return this.transaction(() => ({
+      deletedEvents: Number(this.db.prepare(`DELETE FROM task_events WHERE task_id IN (${expired})`).run(cutoff).changes),
+      deletedApprovals: Number(this.db.prepare(`DELETE FROM approvals
+        WHERE status <> 'PENDING' AND task_id IN (${expired})`).run(cutoff).changes),
+    }));
   }
 
   /** Creates a queued task with fresh creation and update timestamps. */
@@ -183,13 +260,13 @@ export class SqliteTaskStore implements ITaskStore {
     const row = this.db.prepare(`
       INSERT INTO tasks (
         id, worker, idempotency_key, origin, project_id, mode, prompt, prompt_hash,
-        thread_id, created_at, updated_at
+        thread_id, created_at, updated_at, owner_pid
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING ${TASK_COLUMNS}
     `).get(
       input.id, input.worker ?? 'codex', input.idempotencyKey ?? null, input.origin, input.projectId, input.mode,
-      input.prompt, input.promptHash, input.threadId ?? null, now, now,
+      input.prompt, input.promptHash, input.threadId ?? null, now, now, this.ownerPid,
     );
     return readTask(row!);
   }
@@ -264,6 +341,8 @@ export class SqliteTaskStore implements ITaskStore {
     const fields: [string, SQLInputValue | undefined][] = [
       ['updated_at', Date.now()],
       ['status', patch.status],
+      ['mode', patch.mode],
+      ['owner_pid', patch.mode !== undefined && patch.status === 'RUNNING' ? this.ownerPid : undefined],
       ['thread_id', patch.threadId],
       ['active_turn_id', patch.activeTurnId],
       ['turn_count', patch.turnCount],

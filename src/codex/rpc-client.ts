@@ -37,7 +37,6 @@ interface Session {
   ready: boolean;
   child?: ChildProcessWithoutNullStreams;
   childClosed?: Promise<void>;
-  usesCmd?: boolean;
   socket?: WebSocket;
   wsUrl?: string;
   wsToken?: string;
@@ -113,7 +112,7 @@ function spawnServer(bin: string, args: string[], cwd?: string): ChildProcessWit
 async function killServer(session: Session): Promise<void> {
   const { child } = session;
   if (!child || child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-  if (session.usesCmd) {
+  if (process.platform === 'win32') {
     // Killing cmd.exe alone can leave the app-server behind.
     await new Promise<void>(resolveKill => {
       const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], {
@@ -216,7 +215,11 @@ export class CodexRpcClient implements ICodexRpcClient {
 
   private async initialize(session: Session): Promise<InitializeResultSummary> {
     const bin = resolveCodexExecutable(this.options.binPath);
-    const args = ['app-server', '--listen', 'stdio://'];
+    const overrides = [...(this.options.configOverrides ?? [])];
+    if (this.options.toolOutputTokenLimit !== undefined) {
+      overrides.push(`tool_output_token_limit=${this.options.toolOutputTokenLimit}`);
+    }
+    const args = ['app-server', ...overrides.flatMap(value => ['-c', value]), '--listen', 'stdio://'];
     if (this.transport === 'ws') {
       const { wsPort } = this.options;
       const port = wsPort === undefined || wsPort === 0 ? await reservePort() : wsPort;
@@ -255,12 +258,11 @@ export class CodexRpcClient implements ICodexRpcClient {
       writeFileSync(tokenFile, token + '\n', { mode: 0o600, flag: 'wx' });
       session.wsUrl = `ws://${endpoint.hostname}:${port}`;
       session.wsToken = token;
-      args[2] = session.wsUrl;
+      args[args.length - 1] = session.wsUrl;
       args.push('--ws-auth', 'capability-token', '--ws-token-file', tokenFile);
     }
 
     session.child = spawnServer(bin, args, this.options.cwd);
-    session.usesCmd = /\.(cmd|bat)$/i.test(bin);
     this.watchChild(session, session.child);
     if (session.wsUrl && session.wsToken) await this.connectWebSocket(session, session.wsUrl, session.wsToken);
 
@@ -285,6 +287,7 @@ export class CodexRpcClient implements ICodexRpcClient {
     child.once('error', error => this.onDisconnect(session, error));
     child.stdin.on('error', error => this.onDisconnect(session, error));
     child.once('exit', (code, signal) => {
+      if (this.session !== session) return;
       this.onDisconnect(session, new Error(`Codex app-server exited (code=${code}, signal=${signal})`));
       this.dispatch(session, this.exits, { code, signal });
     });
@@ -346,7 +349,7 @@ export class CodexRpcClient implements ICodexRpcClient {
     session: Session,
     method: string,
     params?: unknown,
-    timeoutMs = this.options.requestTimeoutMs ?? 20_000,
+    timeoutMs = this.options.requestTimeoutMs ?? 30_000,
   ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolveRequest, reject) => {
@@ -430,6 +433,7 @@ export class CodexRpcClient implements ICodexRpcClient {
   }
 
   private onDisconnect(session: Session, error: Error): void {
+    if (this.session !== session) return;
     if (!session.abort.signal.aborted) {
       void this.shutdown(session, error).catch(value => this.recordDiagnostic(session, asError(value).message));
     }

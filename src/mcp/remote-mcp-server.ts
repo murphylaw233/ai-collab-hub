@@ -150,6 +150,7 @@ export interface RemoteMcpHandlerOptions {
   pstackRegistry?: PstackRegistry;
   remoteFastBridge?: RemoteFastBridge;
   oauthServer: IOAuthServer;
+  resourceUrl?: string;
   taskManager: TaskManager;
   sandbox: IFileSandbox;
   store: ITaskStore;
@@ -160,13 +161,19 @@ export interface RemoteMcpHandlerOptions {
 
 export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
   return async function handleRemoteMcp(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (!options.oauthServer.verifyAccessToken(req.headers.authorization)) {
+    const token = options.oauthServer.verifyAccessToken(req.headers.authorization);
+    if (!token || !token.scope?.split(' ').includes('mcp:tools')
+      || (token.resource != null && token.resource !== (options.resourceUrl ?? options.oauthServer.resource))) {
       res.setHeader('WWW-Authenticate', options.oauthServer.buildWwwAuthenticateHeader());
       writeError(res, 401, -32000, 'Unauthorized: invalid or missing Bearer token');
       return;
     }
+    if (req.method === 'DELETE') {
+      res.writeHead(204).end();
+      return;
+    }
     if (req.method !== 'POST') {
-      res.setHeader('Allow', 'POST');
+      res.setHeader('Allow', 'POST, DELETE');
       writeError(res, 405, -32000, 'Method not allowed on stateless MCP endpoint. Use POST.');
       return;
     }
@@ -175,6 +182,7 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
     try {
       body = await readJsonBody(req);
     } catch (error) {
+      if (req.aborted || res.destroyed || (error as NodeJS.ErrnoException).code === 'ECONNRESET') return;
       if (error instanceof BodyTooLargeError) {
         req.resume();
         writeError(res, 413, -32000, 'Request body exceeds 2 MB');
@@ -206,7 +214,7 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
       enableJsonResponse: true,
     });
     res.once('close', () => {
-      // Closing the MCP server also closes its connected transport.
+      // Only the per-request transport belongs to this socket. Hub tasks outlive polls.
       void mcpServer.close().catch(() => undefined);
     });
     try {
@@ -221,7 +229,9 @@ export function createRemoteMcpHandler(options: RemoteMcpHandlerOptions) {
       if (await options.remoteFastBridge?.shouldExpose()) {
         options.remoteFastBridge?.registerTools(mcpServer, 'gemini_app');
       }
+      if (res.destroyed) return;
       await mcpServer.connect(transport);
+      if (res.destroyed) return await mcpServer.close();
       await transport.handleRequest(req, res, body);
     } catch {
       writeError(res, 500, -32603, 'Internal MCP error');

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -494,4 +495,195 @@ test('FileSandbox.gitStatusAndDiff renders Chinese filenames without octal escap
     diff.statusPorcelain.includes(cjkName),
     `Expected unescaped Chinese filename in statusPorcelain, got: ${diff.statusPorcelain}`
   );
+});
+
+const waveInput = {
+  origin: 'antigravity', projectId: 'ux-proj', mode: 'execute', prompt: 'wave one',
+} as const;
+
+async function waveFixture(t: TestContext, hard = 1000, idle = 300_000) {
+  const config = makeConfig(process.cwd(), hard);
+  config.codex.threadStartTimeoutMs = 43210;
+  config.guardrails.maxIdleDurationMs = idle;
+  config.guardrails.maxCommandOutputBytes = 5;
+  config.guardrails.idempotencyCooldownMs = 10;
+  let emit!: (method: string, params: Record<string, unknown>) => void;
+  let count = 0;
+  const rpc = createInteractiveMockRpc({
+    onTurnStart(_, send) {
+      emit = send;
+      return 'wave-' + ++count;
+    },
+  });
+  const requests = t.mock.method(rpc, 'request');
+  const adapter = new CodexAdapter(rpc, config.codex);
+  const store = createSqliteTaskStore(':memory:');
+  const tm = new TaskManager(store, new FileSandbox(config.projects), adapter, config);
+  t.after(() => tm.shutdown());
+  const { task } = tm.submitTask(waveInput);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const current = () => store.getTask(task.id)!;
+  assert.equal(current().activeTurnId, 'wave-1');
+  assert.equal(requests.mock.calls.find(call => call.arguments[0] === 'thread/start')?.arguments[2], 43210);
+  const threadId = current().threadId!;
+  const finish = (id = 'wave-1') => emit('turn/completed', { threadId, turn: { id, status: 'completed' } });
+  return { tm, store, adapter, current, finish, emit, threadId, id: task.id };
+}
+
+test('active retry beyond cooldown deduplicates and stale completion leaves followup running', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const { tm, current, finish, id } = await waveFixture(t);
+  t.mock.timers.tick(100);
+  const retry = tm.submitTask(waveInput);
+  assert.equal(retry.deduplicated, true);
+  assert.equal(retry.task.id, id);
+  finish();
+  assert.equal(current().status, 'COMPLETED');
+  tm.followupTask({ taskId: id, origin: 'antigravity', mode: 'precheck', prompt: 'review' });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(current().mode, 'precheck');
+  assert.equal(current().activeTurnId, 'wave-2');
+  finish('wave-1');
+  assert.equal(current().status, 'RUNNING');
+  finish('wave-2');
+  assert.equal(current().status, 'COMPLETED');
+});
+
+for (const action of ['interrupt', 'timeout']) {
+  test(action + ' preserves completion received during interruptTurn', async t => {
+    const { tm, current, adapter, finish, id } = await waveFixture(t);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    t.mock.method(adapter, 'interruptTurn', () => gate);
+    const pending = action === 'interrupt'
+      ? tm.interruptTask(id, 'tester')
+      : tm['handleTurnTimeout'](id);
+    finish();
+    const completed = current();
+    assert.equal(completed.status, 'COMPLETED');
+    release();
+    await pending;
+    assert.deepEqual(current(), completed);
+  });
+}
+
+test('approval pauses hard budget until final decision and progress only extends idle time', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const { tm, store, current, threadId, emit, id } = await waveFixture(t);
+  t.mock.timers.tick(650);
+  for (const rpcRequestId of [1, 2]) {
+    tm['handleApprovalRequest']('codex', {
+      rpcRequestId, threadId, turnId: 'wave-1', kind: 'command', summary: 'test',
+      command: 'echo test', cwd: process.cwd(), reason: null, rawParams: {},
+    });
+  }
+  const [first, second] = store.listApprovalsForTask(id);
+  t.mock.timers.tick(2000);
+  tm.decideApproval(first.id, 'accept', 'tester');
+  t.mock.timers.tick(2000);
+  assert.equal(current().status, 'WAITING_APPROVAL');
+  tm.decideApproval(second.id, 'accept', 'tester');
+  t.mock.timers.tick(349);
+  emit('item/agentMessage/delta', { threadId, turnId: 'wave-1', delta: 'progress' });
+  assert.equal(current().status, 'RUNNING');
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(current().status, 'FAILED');
+  assert.match(current().lastError!, /1000ms/);
+});
+
+test('idle timeout resets on command output and expires after silence', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 10000 });
+  const { current, threadId, emit } = await waveFixture(t, 1000, 100);
+  t.mock.timers.tick(90);
+  emit('item/commandExecution/outputDelta', { threadId, turnId: 'wave-1', itemId: 'a', delta: 'ok' });
+  t.mock.timers.tick(99);
+  assert.equal(current().status, 'RUNNING');
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.match(current().lastError!, /100ms of inactivity/);
+});
+
+test('command completion omits streamed output, caps UTF-8 and releases terminal runtime', async t => {
+  const { tm, store, id, emit, finish, threadId } = await waveFixture(t);
+  const turn = { threadId, turnId: 'wave-1' };
+  emit('item/commandExecution/outputDelta', { ...turn, itemId: 'a', delta: 'abcdef' });
+  for (const itemId of ['a', 'b']) {
+    emit('item/completed', { ...turn, item: { id: itemId, type: 'commandExecution',
+      aggregatedOutput: itemId === 'a' ? 'abcdef' : '中文' } });
+  }
+  const [a, b] = store.listEvents(id).filter(e => e.type === 'command_completed')
+    .map(e => e.payload.item as Record<string, unknown>);
+  assert.equal(a.outputOmittedDuplicate, true);
+  assert.equal(a.outputBytes, 6);
+  assert.equal(Object.hasOwn(a, 'aggregatedOutput'), false);
+  assert.equal(b.aggregatedOutput, '中');
+  assert.equal(b.outputTruncated, true);
+  finish();
+  for (const key of ['runtimeStates', 'lastTaskSeq', 'commandByteCounts', 'commandTruncated',
+    'agentTextBuffers', 'idleTimers', 'turnTimers', 'hardBudgets'] as const) {
+    assert.equal(tm[key].size, 0, key);
+  }
+  const seq = store.getLatestEventSeq(id);
+  const reads = t.mock.method(store, 'listEvents');
+  assert.equal(tm['getLatestSeq'](id), seq);
+  assert.equal(reads.mock.callCount(), 0);
+});
+
+
+test('startup fails dead owners only and shutdown cancels queued, running and waiting tasks', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'hub-reconcile-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'tasks.sqlite');
+  const store = createSqliteTaskStore(path);
+  const config = makeConfig(dir);
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  assert.equal(dead.status, 0);
+  const db = new DatabaseSync(path);
+  try {
+    for (const id of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL', 'live'] as const) {
+      store.createTask({ ...waveInput, mode: 'precheck', id, promptHash: id });
+      store.updateTask(id, { status: id === 'live' ? 'RUNNING' : id });
+      db.prepare('UPDATE tasks SET owner_pid = ? WHERE id = ?').run(id === 'live' ? process.pid : dead.pid, id);
+    }
+  } finally {
+    db.close();
+  }
+  store.createApproval({ id: 'orphan', taskId: 'WAITING_APPROVAL', rpcRequestId: '10',
+    kind: 'command', summary: 'test', rawParams: {} });
+  const rpc = createInteractiveMockRpc({ onTurnStart: () => 'turn' });
+  const tm = new TaskManager(store, new FileSandbox(config.projects), new CodexAdapter(rpc, config.codex), config);
+  t.after(() => tm.shutdown());
+  for (const id of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL']) {
+    const task = store.getTask(id)!;
+    assert.equal(task.status, 'FAILED');
+    assert.equal(task.lastError, 'Hub restarted before task completed');
+    assert.ok(task.completedAt);
+  }
+  assert.equal(store.getApproval('orphan')?.status, 'CANCELLED');
+  assert.equal(store.getTask('live')?.status, 'RUNNING');
+  const running = tm.submitTask(waveInput).task.id;
+  const waiting = tm.submitTask({ ...waveInput, mode: 'precheck', prompt: 'wait' }).task.id;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  tm['handleApprovalRequest']('codex', {
+    rpcRequestId: 1, threadId: store.getTask(waiting)!.threadId!, turnId: 'turn',
+    kind: 'command', summary: 'test', command: 'echo', cwd: dir, reason: null, rawParams: {},
+  });
+  const queued = tm.submitTask({ ...waveInput, mode: 'precheck', prompt: 'queue' }).task.id;
+  const ids = [queued, running, waiting];
+  assert.deepEqual(ids.map(id => store.getTask(id)?.status), ['QUEUED', 'RUNNING', 'WAITING_APPROVAL']);
+  await tm.shutdown();
+  const reopened = createSqliteTaskStore(path);
+  try {
+    for (const id of ids) {
+      const task = reopened.getTask(id)!;
+      assert.equal(task.status, 'CANCELLED');
+      assert.equal(task.lastError, 'Hub shutting down');
+      assert.ok(task.completedAt);
+    }
+    assert.equal(reopened.listApprovalsForTask(waiting)[0].status, 'CANCELLED');
+    assert.equal(reopened.getTask('live')?.status, 'RUNNING');
+  } finally {
+    reopened.close();
+  }
 });

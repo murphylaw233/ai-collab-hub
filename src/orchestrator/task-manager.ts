@@ -1,5 +1,7 @@
 import type { PstackRegistry } from '../skills/pstack-registry.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { TrustedSshConfigSchema, updateTrustedSshInConfigFile } from '../config.js';
+import { evaluateTrustedSshApproval } from '../policy/ssh-allowlist.js';
 import { DivisionPolicyManager, formatWorkerPolicyDirective, type DivisionPolicyOptions,
   type DivisionPolicyUpdate } from '../policy/division-policy.js';
 import type {
@@ -21,6 +23,7 @@ import type {
   TaskMode,
   TaskRecord,
   TaskStatus,
+  TrustedSshConfig,
   WorkerKind,
 } from '../types.js';
 import {
@@ -125,6 +128,7 @@ export interface HealthSummary {
   pendingApprovalsCount: number;
   runningTasksCount: number;
   autoApprove: AutoApproveState;
+  trustedSsh: { enabled: boolean; ruleCount: number; activeRuleCount: number };
   collabMode: CollabModeState;
   divisionPolicy: Pick<DivisionPolicy, 'presetId' | 'name' | 'workersExecuteOnlyNoNextPlan' | 'taskRoles'>;
   workers: {
@@ -182,6 +186,13 @@ const STREAMING_DELTA_TYPES = new Set<TaskEventType>([
   'reasoning_summary',
   'command_output',
 ]);
+
+function utf8Prefix(text: string, cap: number): string {
+  const bytes = Buffer.from(text);
+  let end = Math.min(cap, bytes.length);
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.toString('utf8', 0, end);
+}
 
 function truncateSingleLine(text: string, maxLength = 240): string {
   const normalized = text.replace(/\s+/g, ' ').trim();
@@ -468,6 +479,9 @@ export class TaskManager {
   private readonly streamListeners = new Map<string, Set<(msg: TaskStreamMessage) => void>>();
   private readonly waiters = new Map<string, Set<() => void>>();
   private readonly deltaBuffers = new Map<string, DeltaBuffer>();
+  private readonly ownedTasks = new Set<string>();
+  private readonly idleTimers = new Map<string, NodeJS.Timeout>();
+  private readonly hardBudgets = new Map<string, { remainingHardMs: number; startedAt: number | null }>();
   private readonly turnTimers = new Map<string, NodeJS.Timeout>();
   private readonly softTurnTimers = new Map<string, NodeJS.Timeout>();
   private readonly runtimeStates = new Map<string, TurnRuntimeState>();
@@ -481,6 +495,7 @@ export class TaskManager {
   private readonly stoppingWorkers = new Set<WorkerKind>();
   private collabModeState: CollabModeState;
   private readonly policies: DivisionPolicyManager;
+  private trustedSshConfig: TrustedSshConfig;
   private autoApproveState: AutoApproveState = {
     enabled: false,
     scope: 'all',
@@ -498,7 +513,17 @@ export class TaskManager {
     divisionPolicyOptions?: DivisionPolicyOptions,
     private readonly pstackRegistry?: PstackRegistry
   ) {
+    this.trustedSshConfig = TrustedSshConfigSchema.parse(config.trustedSsh ?? {});
     this.policies = new DivisionPolicyManager(divisionPolicyOptions);
+    this.store.reconcileOrphanedActiveTasks();
+    const retention = config.guardrails.retentionDays ?? 14;
+    if (retention > 0) {
+      try {
+        this.store.pruneTerminalHistory(retention);
+      } catch (error) {
+        console.warn('Unable to prune terminal task history', error);
+      }
+    }
     this.registerAdapter(this.adapter);
     for (const extra of Object.values(extraAdapters)) {
       if (extra) this.registerAdapter(extra);
@@ -729,7 +754,23 @@ export class TaskManager {
     return { state: this.getAutoApproveState(), approvedPendingCount: 0 };
   }
 
+  getTrustedSshConfig(): TrustedSshConfig {
+    return structuredClone(this.trustedSshConfig);
+  }
+
+  setTrustedSshConfig(nextConfig: TrustedSshConfig, persistPath?: string, actor = 'desktop-ui'): TrustedSshConfig {
+    const next = TrustedSshConfigSchema.parse(nextConfig);
+    if (persistPath) updateTrustedSshInConfigFile(persistPath, next);
+    this.trustedSshConfig = next;
+    this.store.appendAuditLog({
+      origin: 'system', actor, action: 'ssh_allowlist_updated',
+      detail: { enabled: next.enabled, ruleCount: next.rules.length, persisted: Boolean(persistPath) },
+    });
+    return this.getTrustedSshConfig();
+  }
+
   getHealthSummary(): HealthSummary {
+    const { enabled, rules } = this.trustedSshConfig;
     const { presetId, name, workersExecuteOnlyNoNextPlan, taskRoles } = this.getDivisionPolicy();
     const codexAdapter = this.adapters.get('codex') ?? this.adapter;
     const dshAdapter = this.adapters.get('dsh');
@@ -746,6 +787,7 @@ export class TaskManager {
       wsUrl: transportInfo.wsUrl,
       pendingApprovalsCount,
       runningTasksCount,
+      trustedSsh: { enabled, ruleCount: rules.length, activeRuleCount: enabled ? rules.filter(r => r.enabled).length : 0 },
       autoApprove: this.getAutoApproveState(),
       collabMode: this.getCollabModeState(),
       divisionPolicy: { presetId, name, workersExecuteOnlyNoNextPlan, taskRoles },
@@ -788,6 +830,9 @@ export class TaskManager {
     const runtime = this.runtimeStates.get(task.id);
     const now = Date.now();
     if (!runtime) {
+      const terminal = TERMINAL_STATUSES.has(task.status)
+        ? this.store.listEvents(task.id, Math.max(0, this.getLatestSeq(task.id) - 1), 1)[0]?.payload
+        : undefined;
       const fallbackPhase: TaskPhase =
         task.status === 'QUEUED'
           ? 'queued'
@@ -808,9 +853,9 @@ export class TaskManager {
             : null,
         activeCommand: null,
         activeCommandElapsedSec: null,
-        lastCommand: null,
+        lastCommand: (terminal?.lastCommand as TaskProgressSummary['lastCommand']) ?? null,
         latestInterimText: null,
-        softTimeoutTriggered: false,
+        softTimeoutTriggered: terminal?.softTimeoutTriggered === true,
       };
     }
 
@@ -858,10 +903,7 @@ export class TaskManager {
   private getLatestSeq(taskId: string): number {
     const cached = this.lastTaskSeq.get(taskId);
     if (cached !== undefined) return cached;
-    const all = this.listEventsPaged(taskId, 0, 5000);
-    const seq = all.length > 0 ? all[all.length - 1].seq : 0;
-    this.lastTaskSeq.set(taskId, seq);
-    return seq;
+    return this.store.getLatestEventSeq(taskId);
   }
 
   subscribeTask(taskId: string, listener: (msg: TaskStreamMessage) => void): () => void {
@@ -880,6 +922,7 @@ export class TaskManager {
   }
 
   submitTask(input: SubmitTaskInput): SubmitTaskResult {
+    if (this.shutDown) throw new Error('Hub shutting down');
     const worker: WorkerKind = input.worker ?? 'codex';
     this.getAdapter(worker);
     this.assertWorkerNotStopping(worker);
@@ -898,7 +941,8 @@ export class TaskManager {
 
     const promptHash = hashPrompt(worker, input.mode, input.pstack ? JSON.stringify([prompt, input.pstack]) : prompt);
     const sinceMs = Date.now() - this.config.guardrails.idempotencyCooldownMs;
-    const duplicate = this.store.findRecentDuplicateTask({
+    const duplicate = this.store.findActiveDuplicate(input.projectId, worker, input.mode, promptHash)
+      ?? this.store.findRecentDuplicateTask({
       worker,
       idempotencyKey: input.idempotencyKey,
       projectId: input.projectId,
@@ -958,6 +1002,7 @@ export class TaskManager {
       detail: { worker, mode: input.mode, idempotencyKey: input.idempotencyKey ?? null },
     });
 
+    this.ownedTasks.add(task.id);
     this.emitEvent(task.id, 'task_status', { status: task.status, mode: task.mode, worker });
     this.broadcastSnapshot(task.id);
 
@@ -971,6 +1016,7 @@ export class TaskManager {
   }
 
   followupTask(input: FollowupTaskInput): TaskRecord {
+    if (this.shutDown) throw new Error('Hub shutting down');
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error('Follow-up prompt must not be empty');
 
@@ -1011,6 +1057,7 @@ export class TaskManager {
     }
 
     const updated = this.store.updateTask(task.id, {
+      mode,
       status: 'RUNNING',
       activeTurnId: null,
       lastError: null,
@@ -1018,6 +1065,7 @@ export class TaskManager {
       finalMessage: null,
       completedAt: null,
     });
+    this.ownedTasks.add(task.id);
     this.threadToTaskId.set(task.threadId, task.id);
     this.agentTextBuffers.delete(task.id);
     this.runtimeStates.set(task.id, {
@@ -1124,14 +1172,19 @@ export class TaskManager {
     }
     this.store.cancelPendingApprovalsForTask(taskId);
 
-    if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
+    const expectedTurnId = task.activeTurnId;
+    if (task.threadId && expectedTurnId && workerAdapter.isRunning()) {
       try {
-        await workerAdapter.interruptTurn(task.threadId, task.activeTurnId);
+        await workerAdapter.interruptTurn(task.threadId, expectedTurnId);
       } catch {
         // Best-effort turn interrupt if worker is shutting down or already done
       }
     }
 
+    if (this.shutDown) return { ...task, status: 'CANCELLED', lastError: 'Hub shutting down', activeTurnId: null };
+    const current = this.store.getTask(taskId);
+    if (!current) throw new Error(`Task not found: ${taskId}`);
+    if (TERMINAL_STATUSES.has(current.status) || current.activeTurnId !== expectedTurnId) return current;
     const updated = this.store.updateTask(taskId, {
       status: 'CANCELLED',
       activeTurnId: null,
@@ -1216,21 +1269,24 @@ export class TaskManager {
     if (this.shutDown) return;
     this.shutDown = true;
 
-    for (const timer of this.turnTimers.values()) clearTimeout(timer);
-    this.turnTimers.clear();
-    for (const timer of this.softTurnTimers.values()) clearTimeout(timer);
-    this.softTurnTimers.clear();
-
-    for (const key of [...this.deltaBuffers.keys()]) {
-      this.flushDeltaBuffer(key);
-    }
-
-    const pending = this.store.listPendingApprovals();
-    for (const approval of pending) {
-      const task = this.store.getTask(approval.taskId);
-      const workerAdapter = this.adapters.get(task?.worker ?? 'codex') ?? this.adapter;
-      workerAdapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Hub shutting down');
-      this.store.cancelPendingApprovalsForTask(approval.taskId);
+    for (const taskId of this.ownedTasks) {
+      const task = this.store.getTask(taskId);
+      if (!task || TERMINAL_STATUSES.has(task.status)) continue;
+      this.flushTaskDeltas(taskId);
+      const adapter = this.getAdapter(task.worker ?? 'codex');
+      for (const approval of this.store.listApprovalsForTask(taskId)) {
+        if (approval.status === 'PENDING') {
+          adapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Hub shutting down');
+        }
+      }
+      this.store.cancelPendingApprovalsForTask(taskId);
+      this.store.updateTask(taskId, {
+        status: 'CANCELLED', activeTurnId: null, completedAt: Date.now(), lastError: 'Hub shutting down',
+      });
+      this.releaseWriteLock(task.projectId, taskId);
+      this.emitEvent(taskId, 'task_status', { status: 'CANCELLED', error: 'Hub shutting down' });
+      this.broadcastSnapshot(taskId);
+      this.notifyWaiters(taskId);
     }
 
     for (const unsub of this.unsubs) unsub();
@@ -1292,8 +1348,9 @@ export class TaskManager {
       if (worker === 'codex') {
         await this.ensureStarted('codex');
       }
+      if (this.shutDown) return;
       const current = this.store.getTask(taskId);
-      if (!current || current.status === 'CANCELLED') return;
+      if (!current || TERMINAL_STATUSES.has(current.status)) return;
 
       const { threadId } = await workerAdapter.startThread({
         cwd,
@@ -1302,8 +1359,9 @@ export class TaskManager {
         model: model ?? this.policyForMode(worker, current.mode).workers[worker].defaultModel,
       });
 
+      if (this.shutDown) return;
       const afterStart = this.store.getTask(taskId);
-      if (!afterStart || afterStart.status === 'CANCELLED') {
+      if (!afterStart || TERMINAL_STATUSES.has(afterStart.status)) {
         this.releaseWriteLock(afterStart?.projectId ?? current.projectId, taskId);
         return;
       }
@@ -1347,8 +1405,9 @@ export class TaskManager {
       if (worker === 'codex') {
         await this.ensureStarted('codex');
       }
+      if (this.shutDown) return;
       const current = this.store.getTask(taskId);
-      if (!current || current.status === 'CANCELLED') return;
+      if (!current || TERMINAL_STATUSES.has(current.status)) return;
 
       try {
         await workerAdapter.resumeThread(threadId, cwd, mode);
@@ -1359,8 +1418,9 @@ export class TaskManager {
         }
         // Thread may already be loaded in the active worker process
       }
+      if (this.shutDown) return;
       const afterResume = this.store.getTask(taskId);
-      if (!afterResume || afterResume.status === 'CANCELLED') {
+      if (!afterResume || TERMINAL_STATUSES.has(afterResume.status)) {
         this.releaseWriteLock(afterResume?.projectId ?? current.projectId, taskId);
         return;
       }
@@ -1381,6 +1441,7 @@ export class TaskManager {
     pstack?: string
   ): Promise<void> {
     const workerAdapter = this.getAdapter(worker);
+    const generation = this.runtimeStates.get(task.id);
     this.resetTurnTimer(task.id);
     const policy = this.policyForMode(worker, mode);
     const { turnId } = await workerAdapter.startTurn({
@@ -1393,8 +1454,9 @@ export class TaskManager {
       policyDirective: formatWorkerPolicyDirective(policy, worker),
       useStructuredOutput: true,
     });
+    if (this.shutDown) return;
     const latest = this.store.getTask(task.id);
-    if (!latest || TERMINAL_STATUSES.has(latest.status)) return;
+    if (!latest || TERMINAL_STATUSES.has(latest.status) || this.runtimeStates.get(task.id) !== generation) return;
 
     this.store.updateTask(task.id, {
       activeTurnId: turnId,
@@ -1405,6 +1467,7 @@ export class TaskManager {
   }
 
   private failTaskFromDispatch(taskId: string, error: unknown): void {
+    if (this.shutDown) return;
     const task = this.store.getTask(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) return;
     this.clearTurnTimer(taskId);
@@ -1436,6 +1499,14 @@ export class TaskManager {
     if (!taskId) return;
     const task = this.store.getTask(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) return;
+
+    if ('turnId' in event && event.turnId && task.activeTurnId && event.turnId !== task.activeTurnId) return;
+    if (task.status === 'RUNNING' && this.turnTimers.has(taskId) &&
+        ['agent_message_delta', 'command_started', 'command_output', 'command_completed',
+          'file_change_updated', 'reasoning_summary'].includes(event.kind) &&
+        (!('delta' in event) || event.delta.length > 0)) {
+      this.resetIdleTimer(taskId);
+    }
 
     const ensureRuntime = (): TurnRuntimeState => {
       let rt = this.runtimeStates.get(taskId);
@@ -1496,7 +1567,7 @@ export class TaskManager {
         const cap = this.config.guardrails.maxCommandOutputBytes;
         if (prevBytes + chunkBytes > cap) {
           const remaining = Math.max(0, cap - prevBytes);
-          const prefix = Buffer.from(event.delta, 'utf8').subarray(0, remaining).toString('utf8');
+          const prefix = utf8Prefix(event.delta, remaining);
           this.commandByteCounts.set(itemKey, cap);
           this.commandTruncated.add(itemKey);
           this.queueDelta(
@@ -1527,7 +1598,21 @@ export class TaskManager {
         rt.activeCommand = null;
         rt.activeCommandStartedAt = null;
         rt.phase = 'thinking';
-        this.emitEvent(taskId, 'command_completed', { item: event.item }, event.turnId, event.itemId);
+        const item = { ...event.item };
+        if (typeof item.aggregatedOutput === 'string') {
+          const bytes = Buffer.byteLength(item.aggregatedOutput);
+          const cap = this.config.guardrails.maxCommandOutputBytes;
+          if (event.itemId && this.commandByteCounts.get(`${taskId}|${event.itemId}`)) {
+            delete item.aggregatedOutput;
+            item.outputOmittedDuplicate = true;
+            item.outputBytes = bytes;
+          } else if (bytes > cap) {
+            item.aggregatedOutput = utf8Prefix(item.aggregatedOutput, cap);
+            item.outputTruncated = true;
+            item.outputBytes = bytes;
+          }
+        }
+        this.emitEvent(taskId, 'command_completed', { item }, event.turnId, event.itemId);
         break;
       }
       case 'file_change_updated': {
@@ -1595,11 +1680,11 @@ export class TaskManager {
     taskId: string,
     event: Extract<NormalizedCodexEvent, { kind: 'turn_completed' }>
   ): void {
-    this.flushTaskDeltas(taskId);
-    this.clearTurnTimer(taskId);
-
     const task = this.store.getTask(taskId);
     if (!task || TERMINAL_STATUSES.has(task.status)) return;
+    if (event.turnId && task.activeTurnId && task.activeTurnId !== event.turnId) return;
+    this.flushTaskDeltas(taskId);
+    this.clearTurnTimer(taskId);
 
     const workerAdapter = this.getAdapter(task.worker ?? 'codex');
     // Cancel any leftover approvals if turn ended unexpectedly
@@ -1673,7 +1758,7 @@ export class TaskManager {
     this.notifyWaiters(taskId);
   }
 
-  private handleApprovalRequest(worker: WorkerKind, req: NormalizedApprovalRequest): void {
+  private async handleApprovalRequest(worker: WorkerKind, req: NormalizedApprovalRequest): Promise<void> {
     const workerAdapter = this.adapters.get(worker) ?? this.adapter;
     const taskId = this.threadToTaskId.get(req.threadId);
     if (!taskId) {
@@ -1681,7 +1766,8 @@ export class TaskManager {
       return;
     }
     const task = this.store.getTask(taskId);
-    if (!task || TERMINAL_STATUSES.has(task.status)) {
+    if (!task || TERMINAL_STATUSES.has(task.status) ||
+        (req.turnId && task.activeTurnId && req.turnId !== task.activeTurnId)) {
       workerAdapter.rejectApprovalIfPending('unknown', String(req.rpcRequestId), 'Task not active');
       return;
     }
@@ -1716,6 +1802,7 @@ export class TaskManager {
       req.turnId
     );
 
+    const canSingleUse = workerAdapter.canAutoApproveSingleUse?.(approval) ?? true;
     if (this.matchesAutoApproveScope(worker)) {
       if (task.origin === 'gemini_app' || task.mode !== 'execute') {
         this.emitEvent(
@@ -1727,9 +1814,6 @@ export class TaskManager {
           req.turnId
         );
       } else {
-        const canSingleUse = workerAdapter.canAutoApproveSingleUse
-          ? workerAdapter.canAutoApproveSingleUse(approval)
-          : true;
         if (canSingleUse) {
           const resolved = this.store.resolveApproval({
             id: approval.id,
@@ -1779,9 +1863,36 @@ export class TaskManager {
       }
     }
 
+    const config = this.trustedSshConfig;
+    if (config.enabled && canSingleUse) {
+      const match = await evaluateTrustedSshApproval({ config, task, approval, sandbox: this.sandbox });
+      // A manual decision, shutdown, turn change or policy update can race the filesystem checks.
+      if (this.shutDown || this.store.getApproval(approval.id)?.status !== 'PENDING') return;
+      const current = this.store.getTask(taskId);
+      if (!current || TERMINAL_STATUSES.has(current.status) || current.turnCount !== task.turnCount
+        || (req.turnId && current.activeTurnId && req.turnId !== current.activeTurnId)) return;
+      if (match.matched && config === this.trustedSshConfig) {
+        const decidedBy = 'ssh-allowlist';
+        const resolved = this.store.resolveApproval({ id: approval.id, decision: 'accept', decidedBy });
+        workerAdapter.replyApproval(resolved, 'accept');
+        this.emitEvent(taskId, 'approval_resolved', {
+          approvalId: approval.id, decision: resolved.decision, decidedBy, summary: resolved.summary,
+          autoApproved: true, sshAllowlistRuleId: match.ruleId,
+        }, req.turnId);
+        this.store.appendAuditLog({
+          origin: 'system', actor: decidedBy, action: 'approval_ssh_allowlist_decided', projectId: task.projectId, taskId,
+          detail: { approvalId: approval.id, ruleId: match.ruleId, matchedKind: match.kind,
+            matchedTarget: match.target, worker, taskOrigin: task.origin },
+        });
+        this.broadcastApprovalUpdate(taskId, resolved);
+        this.broadcastSnapshot(taskId);
+        return;
+      }
+    }
+
     this.clearTurnTimer(taskId);
 
-    if (task.status !== 'WAITING_APPROVAL') {
+    if (this.store.getTask(taskId)?.status !== 'WAITING_APPROVAL') {
       this.store.updateTask(taskId, { status: 'WAITING_APPROVAL' });
       this.emitEvent(taskId, 'task_status', { status: 'WAITING_APPROVAL', approvalId: approval.id }, req.turnId);
     }
@@ -1803,6 +1914,7 @@ export class TaskManager {
     for (const status of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL'] as const) {
       const activeTasks = this.store.listTasks({ worker, status, limit: 200 });
       for (const task of activeTasks) {
+        if (!this.ownedTasks.has(task.id)) continue;
         this.flushTaskDeltas(task.id);
         this.clearTurnTimer(task.id);
         this.store.cancelPendingApprovalsForTask(task.id);
@@ -1867,11 +1979,38 @@ export class TaskManager {
     this.emitEvent(buf.taskId, buf.type, { delta: combined }, buf.turnId, buf.itemId);
   }
 
+  private cleanupTaskRuntime(taskId: string): void {
+    this.clearTurnTimer(taskId);
+    this.hardBudgets.delete(taskId);
+    this.ownedTasks.delete(taskId);
+    this.runtimeStates.delete(taskId);
+    this.lastTaskSeq.delete(taskId);
+    this.agentTextBuffers.delete(taskId);
+    for (const [thread, id] of this.threadToTaskId) {
+      if (id === taskId) this.threadToTaskId.delete(thread);
+    }
+    for (const key of this.commandByteCounts.keys()) {
+      if (key.startsWith(taskId + '|')) {
+        this.commandByteCounts.delete(key);
+        this.commandTruncated.delete(key);
+      }
+    }
+  }
+
+  private resetIdleTimer(taskId: string): void {
+    clearTimeout(this.idleTimers.get(taskId));
+    const delay = this.config.guardrails.maxIdleDurationMs ?? 300_000;
+    this.idleTimers.set(taskId, setTimeout(() => void this.handleTurnTimeout(taskId, true), delay));
+  }
+
   private resetTurnTimer(taskId: string): void {
     this.clearTurnTimer(taskId);
-    const maxMs = this.config.guardrails.maxTaskDurationMs;
-    const softDelay = Math.floor(maxMs * 0.82);
-    if (softDelay >= 200 && softDelay < maxMs) {
+    const total = this.config.guardrails.maxTaskDurationMs;
+    const maxMs = this.hardBudgets.get(taskId)?.remainingHardMs ?? total;
+    this.hardBudgets.set(taskId, { remainingHardMs: maxMs, startedAt: Date.now() });
+    this.resetIdleTimer(taskId);
+    const softDelay = Math.floor(total * 0.82) - (total - maxMs);
+    if (total * 0.82 >= 200 && softDelay < maxMs && !this.runtimeStates.get(taskId)?.softTimeoutTriggered) {
       const softTimer = setTimeout(() => {
         void this.handleSoftTurnTimeout(taskId);
       }, softDelay);
@@ -1884,6 +2023,13 @@ export class TaskManager {
   }
 
   private clearTurnTimer(taskId: string): void {
+    clearTimeout(this.idleTimers.get(taskId));
+    this.idleTimers.delete(taskId);
+    const budget = this.hardBudgets.get(taskId);
+    if (budget && budget.startedAt !== null) {
+      budget.remainingHardMs = Math.max(0, budget.remainingHardMs - (Date.now() - budget.startedAt));
+      budget.startedAt = null;
+    }
     const timer = this.turnTimers.get(taskId);
     if (timer) {
       clearTimeout(timer);
@@ -1928,16 +2074,10 @@ export class TaskManager {
     }
   }
 
-  private async handleTurnTimeout(taskId: string): Promise<void> {
-    this.turnTimers.delete(taskId);
-    const softTimer = this.softTurnTimers.get(taskId);
-    if (softTimer) {
-      clearTimeout(softTimer);
-      this.softTurnTimers.delete(taskId);
-    }
+  private async handleTurnTimeout(taskId: string, idle = false): Promise<void> {
     const task = this.store.getTask(taskId);
-    if (!task || TERMINAL_STATUSES.has(task.status)) return;
-
+    if (!task || task.status !== 'RUNNING') return;
+    this.clearTurnTimer(taskId);
     this.flushTaskDeltas(taskId);
     const workerAdapter = this.adapters.get(task.worker ?? 'codex') ?? this.adapter;
     const pendingApprovals = this.store
@@ -1947,14 +2087,18 @@ export class TaskManager {
       workerAdapter.rejectApprovalIfPending(approval.id, approval.rpcRequestId, 'Task timed out');
     }
     this.store.cancelPendingApprovalsForTask(taskId);
-    if (task.threadId && task.activeTurnId && workerAdapter.isRunning()) {
+    const expectedTurnId = task.activeTurnId;
+    if (task.threadId && expectedTurnId && workerAdapter.isRunning()) {
       try {
-        await workerAdapter.interruptTurn(task.threadId, task.activeTurnId);
+        await workerAdapter.interruptTurn(task.threadId, expectedTurnId);
       } catch {
         // ignore
       }
     }
 
+    if (this.shutDown) return;
+    const current = this.store.getTask(taskId);
+    if (!current || TERMINAL_STATUSES.has(current.status) || current.activeTurnId !== expectedTurnId) return;
     const rt = this.runtimeStates.get(taskId);
     const buffered = (this.agentTextBuffers.get(taskId) ?? rt?.latestInterimText ?? '').trim();
     this.agentTextBuffers.delete(taskId);
@@ -1973,7 +2117,9 @@ export class TaskManager {
       rt.activeCommandStartedAt = null;
     }
 
-    const message = `Task timed out after ${this.config.guardrails.maxTaskDurationMs}ms`;
+    const message = idle
+      ? `Task timed out after ${this.config.guardrails.maxIdleDurationMs ?? 300_000}ms of inactivity`
+      : `Task timed out after ${this.config.guardrails.maxTaskDurationMs}ms`;
     this.store.updateTask(taskId, {
       status: 'FAILED',
       activeTurnId: null,
@@ -1998,6 +2144,14 @@ export class TaskManager {
     turnId: string | null = null,
     itemId: string | null = null
   ): TaskEventRecord {
+    const terminal = type === 'task_status' && TERMINAL_STATUSES.has(payload.status as TaskStatus);
+    if (terminal) {
+      this.flushTaskDeltas(taskId);
+      const runtime = this.runtimeStates.get(taskId);
+      if (runtime) {
+        payload = { ...payload, lastCommand: runtime.lastCommand, softTimeoutTriggered: runtime.softTimeoutTriggered };
+      }
+    }
     const record = this.store.appendEvent({
       taskId,
       type,
@@ -2005,7 +2159,8 @@ export class TaskManager {
       itemId,
       payload,
     });
-    this.lastTaskSeq.set(taskId, record.seq);
+    if (terminal) this.cleanupTaskRuntime(taskId);
+    else this.lastTaskSeq.set(taskId, record.seq);
     const listeners = this.streamListeners.get(taskId);
     if (listeners) {
       for (const fn of listeners) fn({ kind: 'task_event', data: record });

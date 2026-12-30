@@ -776,6 +776,33 @@
         <p id="remote-fast-feedback" class="small wrap" role="status" hidden></p>
         <p id="remote-feedback" class="small wrap" role="status" hidden></p>
       </article>
+
+      <article class="surface-card" id="ssh-allowlist-card">
+        <div class="caption">
+          <h3>受信任 SSH 连接白名单</h3>
+          <div class="actions">
+            <span class="indicator" id="ssh-allowlist-status">读取中</span>
+            <label class="check-row"><input id="ssh-allowlist-enabled" type="checkbox" disabled>启用白名单</label>
+          </div>
+        </div>
+        <p class="muted small">仅为执行任务单次放行。主机规则允许执行任意远程命令，脚本规则信任脚本本身及其输入。全局自动审批优先。</p>
+        <div class="project-list-grid" id="ssh-allowlist-list"></div>
+        <form id="ssh-allowlist-form">
+          <div class="form-grid">
+            <label>项目<select id="ssh-project" required></select></label>
+            <label>规则名称<input id="ssh-label" required placeholder="例如，实验室服务器"></label>
+            <label>主机（逗号或换行分隔）<textarea id="ssh-hosts" rows="2" placeholder="别名或 user@host:port"></textarea></label>
+            <label>项目内脚本（可选，每行一个）<textarea id="ssh-scripts" rows="2" placeholder="scripts/remote.py"></textarea></label>
+          </div>
+          <div class="actions">
+            <label class="check-row"><input type="checkbox" id="ssh-pin" checked>自动锁定脚本 SHA-256</label>
+            <label class="check-row"><input type="checkbox" id="ssh-remote">允许 Gemini App 远程任务</label>
+            <button type="submit" id="ssh-save" disabled>添加/保存规则</button>
+            <button type="reset" id="ssh-cancel" hidden>取消编辑</button>
+          </div>
+        </form>
+        <p id="ssh-feedback" class="small wrap" role="status" hidden></p>
+      </article>
     </section>
 
     <section id="view-launch" class="view-page" aria-label="一键启动与 Worker 控制" hidden>
@@ -2562,6 +2589,109 @@
     fastSave.addEventListener('click', () => refreshRemoteFast('save'));
     fastCheck.addEventListener('click', () => refreshRemoteFast('check'));
 
+    const sshMaster = $('ssh-allowlist-enabled');
+    const sshProject = $('ssh-project');
+    const sshForm = $('ssh-allowlist-form');
+    let sshState, sshEditing, sshBusy = false;
+
+    function renderSshRules() {
+      const { enabled, rules } = sshState;
+      sshMaster.checked = enabled;
+      indicator('ssh-allowlist-status', enabled ? rules.filter(r => r.enabled).length + ' 条规则已启用' : '已关闭',
+        enabled ? 'ok' : 'idle');
+      const list = $('ssh-allowlist-list');
+      list.replaceChildren();
+      if (!rules.length) list.append(node('p', '尚未添加规则', 'muted small'));
+      for (const rule of rules) {
+        const row = node('div', null, 'project-row');
+        const info = node('div', null, 'project-row-main wrap');
+        const heading = node('div', null, 'actions');
+        heading.append(node('strong', rule.label), node('span', rule.enabled ? '启用' : '停用', 'badge'));
+        if (rule.allowRemoteOrigin) heading.append(node('span', '允许 Gemini App', 'badge'));
+        info.append(heading, node('span', '项目 · ' + rule.projectIds.join(', '), 'small muted'));
+        if (rule.allowedHosts.length) info.append(node('span', rule.allowedHosts.join(', '), 'small'));
+        for (const path of rule.allowedWrapperScripts ?? []) {
+          const pin = rule.allowedWrapperSha256?.[path];
+          const script = node('span', path + (pin ? ' · SHA-256 已锁定 ' + pin.slice(0, 12) + '…' : ' · SHA-256 未锁定'), 'small');
+          if (pin) script.title = pin;
+          info.append(script);
+        }
+        const buttons = node('div', null, 'actions');
+        const toggle = node('button', rule.enabled ? '停用' : '启用');
+        toggle.onclick = () => syncSsh({ rules: rules.map(r => r === rule ? { ...r, enabled: !r.enabled } : r) });
+        const edit = node('button', '编辑');
+        edit.onclick = () => {
+          sshEditing = rule.id;
+          sshProject.value = rule.projectIds[0];
+          sshProject.disabled = rule.projectIds.length > 1;
+          $('ssh-label').value = rule.label;
+          $('ssh-hosts').value = rule.allowedHosts.join('\n');
+          $('ssh-scripts').value = (rule.allowedWrapperScripts ?? []).join('\n');
+          $('ssh-remote').checked = rule.allowRemoteOrigin;
+          $('ssh-pin').checked = !!Object.keys(rule.allowedWrapperSha256 ?? {}).length;
+          $('ssh-cancel').hidden = false;
+          $('ssh-label').focus();
+        };
+        const remove = node('button', '删除', 'danger');
+        remove.onclick = () => {
+          if (confirm('删除规则“' + rule.label + '”？')) syncSsh({ rules: rules.filter(r => r !== rule) });
+        };
+        buttons.append(toggle, edit, remove);
+        row.append(info, buttons);
+        list.append(row);
+      }
+    }
+
+    async function syncSsh(update) {
+      if (sshBusy) return;
+      sshBusy = true;
+      sshMaster.disabled = $('ssh-save').disabled = true;
+      $('ssh-allowlist-list').inert = true;
+      try {
+        const url = '/api/ssh-allowlist';
+        const data = update ? await post(url, update) : await requestJson(url);
+        sshState = data.trustedSsh;
+        if (data.projects) {
+          const selected = sshProject.value;
+          sshProject.replaceChildren(...data.projects.map(p => new Option(p.name + ' · ' + p.id, p.id)));
+          if (data.projects.some(p => p.id === selected)) sshProject.value = selected;
+        }
+        if (update?.rules) sshForm.reset();
+        renderSshRules();
+        showFeedback($('ssh-feedback'), update ? 'SSH 白名单已保存' : '', false);
+      } catch (error) {
+        sshMaster.checked = sshState?.enabled ?? false;
+        showFeedback($('ssh-feedback'), error.message, true);
+      } finally {
+        sshBusy = false;
+        $('ssh-allowlist-list').inert = !sshState;
+        sshMaster.disabled = !sshState;
+        $('ssh-save').disabled = !sshState || !sshProject.options.length;
+      }
+    }
+    sshMaster.onchange = () => syncSsh({ enabled: sshMaster.checked });
+    sshForm.onreset = () => {
+      sshEditing = null;
+      sshProject.disabled = false;
+      $('ssh-cancel').hidden = true;
+    };
+    sshForm.onsubmit = event => {
+      event.preventDefault();
+      const rules = sshState.rules;
+      const prior = rules.find(r => r.id === sshEditing);
+      const entries = id => $(id).value.split(/[,\n，]/).map(s => s.trim()).filter(Boolean);
+      const rule = {
+        id: prior?.id ?? crypto.randomUUID(), label: $('ssh-label').value.trim(), enabled: prior?.enabled ?? true,
+        projectIds: prior?.projectIds.length > 1 ? prior.projectIds : [sshProject.value],
+        allowedHosts: entries('ssh-hosts'), allowedWrapperScripts: entries('ssh-scripts'),
+        allowRemoteOrigin: $('ssh-remote').checked,
+      };
+      const pinWrapperSha256 = rule.allowedWrapperScripts.length > 0 && $('ssh-pin').checked;
+      if (pinWrapperSha256 && rules.some(r => r.allowedWrapperScripts?.length)
+        && !confirm('本次保存将按磁盘当前内容重新锁定所有规则的脚本 SHA-256。确认已核对脚本内容？')) return;
+      syncSsh({ rules: prior ? rules.map(r => r === prior ? rule : r) : [...rules, rule], pinWrapperSha256 });
+    };
+
     async function refreshCollabModes() {
       if (launcherMode && !launcherStatus?.hubRunning) {
         collabModeState = null;
@@ -2572,6 +2702,7 @@
       }
       try {
         void refreshRemoteFast();
+        void syncSsh();
         const res = await requestJson('/api/collab-mode');
         collabModeState = res.collabMode;
         collabModesList = res.modes ?? [];

@@ -242,7 +242,7 @@ export class CodexAdapter implements IWorkerAdapter {
     const model = input.model ?? this.config.defaultModel;
     if (model) params.model = model;
 
-    const raw = asRecord(await this.rpc.request('thread/start', params));
+    const raw = asRecord(await this.rpc.request('thread/start', params, this.config.threadStartTimeoutMs ?? 60_000));
     const thread = asRecord(raw.thread);
     const threadId = asString(thread.id) ?? asString(raw.threadId);
     if (!threadId) {

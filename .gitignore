@@ -3,6 +3,7 @@ dist/
 data/
 logs/
 *.db
+*.tmp
 *.sqlite
 *.sqlite3
 *.sqlite-wal
@@ -12,3 +13,4 @@ logs/
 config/hub.json
 config/division-policy.json
 docs/codex-protocol/
+docs/codex_handoff_*/

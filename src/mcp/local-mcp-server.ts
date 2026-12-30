@@ -79,6 +79,10 @@ function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise
         reject(new Error('Invalid JSON request body'));
       }
     });
+    req.once('aborted', () => {
+      settled = true;
+      resolve(undefined);
+    });
     req.on('error', (err) => {
       if (settled) return;
       settled = true;
@@ -179,7 +183,7 @@ function registerWorkerToolSet(
           .min(500)
           .max(15_000)
           .optional()
-          .describe('Wait timeout in ms (500..15000, default 12000; kept under 20s upstream gateway timeout)'),
+          .describe(`Wait timeout in ms (500..15000, default ${origin === 'gemini_app' ? 8000 : 12000})`),
         afterSeq: z
           .number()
           .int()
@@ -192,13 +196,17 @@ function registerWorkerToolSet(
     async ({ taskId, timeoutMs, afterSeq }) => {
       try {
         assertTaskWorker(taskId);
-        const res = await taskManager.waitTask(taskId, timeoutMs ?? 12_000, afterSeq ?? 0);
+        const res = await taskManager.waitTask(taskId, timeoutMs ?? (origin === 'gemini_app' ? 8_000 : 12_000), afterSeq ?? 0);
         const pendingApprovals = res.approvals.filter((a) => a.status === 'PENDING');
         return toolOk({
           taskId: res.task.id,
           worker: res.task.worker,
           status: res.task.status,
           timedOut: res.timedOut,
+          ...(res.timedOut && {
+            retryable: true,
+            resumeHint: `Call ${prefix}_wait again with taskId and afterSeq=${res.lastSeq}`,
+          }),
           threadId: res.task.threadId,
           resumeCommand: res.resumeCommand,
           turnCount: res.task.turnCount,
@@ -210,8 +218,9 @@ function registerWorkerToolSet(
           pendingApprovals: pendingApprovals.map((a) => ({
             id: a.id,
             kind: a.kind,
-            summary: a.summary,
-            command: a.command,
+            summary: a.summary.replace(/\s+/g, ' ').trim().slice(0, 240),
+            command: a.command?.slice(0, 1200) ?? null,
+            ...((a.command?.length ?? 0) > 1200 && { commandTruncated: true }),
             cwd: a.cwd,
             reason: a.reason,
           })),
@@ -641,7 +650,9 @@ export function createLocalMcpHandler(options: LocalMcpHandlerOptions) {
     let parsedBody: unknown;
     try {
       parsedBody = await readJsonBody(req);
+      if (req.aborted || res.destroyed) return;
     } catch (err) {
+      if (req.aborted || res.destroyed || (err as NodeJS.ErrnoException).code === 'ECONNRESET') return;
       writeJson(res, 400, {
         jsonrpc: '2.0',
         error: { code: -32700, message: err instanceof Error ? err.message : 'Invalid JSON' },

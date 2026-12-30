@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type {
   IOAuthServer, IOAuthStore, OAuthClientRecord, RemoteGatewayConfig, VerifiedAccessToken,
@@ -130,7 +130,7 @@ function escapeHtml(value: string): string {
 }
 
 function renderConsent(
-  res: ServerResponse, clientName: string, csrf: string, failed = false,
+  res: ServerResponse, clientName: string, clientId: string, redirectUri: string, csrf: string, failed = false,
 ): void {
   res.writeHead(failed ? 401 : 200, {
     'Content-Type': 'text/html; charset=utf-8',
@@ -156,6 +156,8 @@ function renderConsent(
 <body><main>
   <h1>Authorize access</h1>
   <p><strong>${escapeHtml(clientName)}</strong> is requesting access to MCP tools.</p>
+  <p>client_id <code>${escapeHtml(clientId)}</code></p>
+  <p>redirect_uri <code>${escapeHtml(redirectUri)}</code></p>
   ${failed ? '<p role="alert">Incorrect owner passphrase.</p>' : ''}
   <form method="post" action="authorize">
     <input type="hidden" name="csrf_token" value="${escapeHtml(csrf)}">
@@ -181,16 +183,29 @@ function redirectWithResult(res: ServerResponse, consent: Consent, result: Recor
   }).end();
 }
 
+interface OAuthOptions {
+  now?: () => number;
+  refreshGraceMs?: number;
+  rateLimits?: Partial<Record<'register' | 'authorize' | 'token' | 'revoke', number>>;
+  purgeIntervalMs?: number;
+}
+
 export class OAuthServer implements IOAuthServer {
   private readonly publicBaseUrl: string;
-  private readonly resource: string;
+  readonly resource: string;
+  private readonly salt = randomBytes(16);
+  private readonly requests = new Map<string, number[]>();
+  private readonly purgeTimer: NodeJS.Timeout;
+  private readonly now: () => number;
   private readonly cookieAttributes: string;
   private readonly passphraseHash: Buffer | undefined;
   private readonly pending = new Map<string, Consent>();
   private readonly failures = new Map<string, FailureWindow>();
   private nextSweepAt = 0;
 
-  constructor(private readonly store: IOAuthStore, private readonly config: RemoteGatewayConfig) {
+  constructor(private readonly store: IOAuthStore, private readonly config: RemoteGatewayConfig,
+    private readonly options: OAuthOptions = {}) {
+    this.now = options.now ?? Date.now;
     const configuredBase = config.publicBaseUrl ?? (config.enabled ? '' : `http://127.0.0.1:${config.port}`);
     const base = parseWebUrl(configuredBase);
     if (!base || configuredBase.includes('?')) throw new Error('Invalid OAuth public base URL');
@@ -198,7 +213,7 @@ export class OAuthServer implements IOAuthServer {
     this.resource = this.publicBaseUrl + RESOURCE_PATH;
     this.cookieAttributes = `Path=${base.pathname.replace(/\/+$/, '') + AUTHORIZE_PATH}; HttpOnly; SameSite=Lax`
       + (base.protocol === 'https:' ? '; Secure' : '');
-    this.passphraseHash = config.ownerPassphrase ? hash(config.ownerPassphrase) : undefined;
+    this.passphraseHash = config.ownerPassphrase ? scryptSync(config.ownerPassphrase, this.salt, 32) : undefined;
 
     const client = config.staticClient;
     if (client) {
@@ -208,12 +223,36 @@ export class OAuthServer implements IOAuthServer {
         tokenEndpointAuthMethod: clientSecretHash === null ? 'none' : 'client_secret_basic', isStatic: true,
       });
     }
+    this.purgeTimer = setInterval(() => {
+      const now = this.now();
+      for (const [key, times] of this.requests) {
+        if (times[times.length - 1] <= now - 60_000) this.requests.delete(key);
+      }
+      try { this.store.purgeExpired(now); }
+      catch (err) { console.error('[oauth] expiry cleanup failed', err); }
+    }, options.purgeIntervalMs ?? 60_000).unref();
+  }
+
+  private checkRate(req: IncomingMessage, res: ServerResponse, path: string): void {
+    const endpoint = path.slice('/oauth/'.length) as keyof NonNullable<OAuthOptions['rateLimits']>;
+    const limit = this.options.rateLimits?.[endpoint] ?? (endpoint === 'register' ? 20 : 60);
+    const key = path + ':' + req.socket.remoteAddress;
+    const now = this.now();
+    const recent = (this.requests.get(key) ?? []).filter(time => time > now - 60_000);
+    if (recent.length >= limit) {
+      req.resume();
+      res.setHeader('Retry-After', Math.ceil(((recent[0] ?? now) + 60_000 - now) / 1000));
+      throw new OAuthRequestError('slow_down', 429);
+    }
+    recent.push(now);
+    this.requests.set(key, recent);
   }
 
   async handleHttpRequest(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const { method } = req;
     const path = url.pathname;
     try {
+      if (/^\/oauth\/(register|authorize|token|revoke)$/.test(path)) this.checkRate(req, res, path);
       if (method === 'GET' && (path === RESOURCE_METADATA || path === RESOURCE_METADATA + RESOURCE_PATH)) {
         sendJson(res, 200, {
           resource: this.resource, authorization_servers: [this.publicBaseUrl],
@@ -262,7 +301,7 @@ export class OAuthServer implements IOAuthServer {
     const tokenValue = /^Bearer +([A-Za-z0-9._~+\/-]+=*)$/i.exec(authHeader ?? '')?.[1];
     if (!tokenValue) return null;
     const token = this.store.getTokenByAccessHash(hash(tokenValue).toString('hex'));
-    if (!token || token.revokedAt !== null || token.accessExpiresAt <= Date.now()) return null;
+    if (!token || token.revokedAt !== null || token.rotatedAt !== null || token.accessExpiresAt <= this.now()) return null;
     return {
       tokenId: token.id, clientId: token.clientId, scope: token.scope,
       resource: token.resource, expiresAt: token.accessExpiresAt,
@@ -278,10 +317,12 @@ export class OAuthServer implements IOAuthServer {
   }
 
   countActiveTokens(): number {
-    return this.store.countActiveTokens();
+    return this.store.countActiveTokens(this.now());
   }
 
   close(): void {
+    clearInterval(this.purgeTimer);
+    this.requests.clear();
     this.pending.clear();
     this.failures.clear();
     this.store.close();
@@ -347,7 +388,7 @@ export class OAuthServer implements IOAuthServer {
     const scope = optionalString(fields, 'scope');
     if (scope && scope !== SCOPE) throw new OAuthRequestError('invalid_scope');
     const resource = this.requestedResource(fields);
-    const now = Date.now();
+    const now = this.now();
     if (now >= this.nextSweepAt || this.pending.size >= MAX_PENDING_CONSENTS) {
       for (const [key, value] of this.pending) if (value.expiresAt <= now) this.pending.delete(key);
       for (const [key, value] of this.failures) if (value.expiresAt <= now) this.failures.delete(key);
@@ -357,14 +398,14 @@ export class OAuthServer implements IOAuthServer {
     const csrf = opaqueSecret();
     this.pending.set(csrf, { clientId, redirectUri, codeChallenge, state, resource, expiresAt: now + CONSENT_TTL_MS });
     res.setHeader('Set-Cookie', `${CSRF_COOKIE}=${csrf}; ${this.cookieAttributes}; Max-Age=${CONSENT_TTL_MS / 1000}`);
-    renderConsent(res, client.clientName, csrf);
+    renderConsent(res, client.clientName, clientId, redirectUri, csrf);
   }
 
   private finishConsent(req: IncomingMessage, res: ServerResponse, fields: Fields): void {
     const csrf = requiredString(fields, 'csrf_token');
     const cookie = req.headers.cookie?.split(';').map(part => part.trim())
       .find(part => part.startsWith(CSRF_COOKIE + '='))?.slice(CSRF_COOKIE.length + 1);
-    const now = Date.now();
+    const now = this.now();
     const consent = this.pending.get(csrf);
     const decision = fields.decision;
     if (!consent || consent.expiresAt <= now || cookie !== csrf || (decision !== 'approve' && decision !== 'deny')) {
@@ -380,10 +421,10 @@ export class OAuthServer implements IOAuthServer {
       throw new OAuthRequestError('slow_down', 429);
     }
     const passphrase = optionalString(fields, 'passphrase') ?? '';
-    if (!this.passphraseHash || !timingSafeEqual(this.passphraseHash, hash(passphrase))) {
+    if (!this.passphraseHash || !timingSafeEqual(this.passphraseHash, scryptSync(passphrase, this.salt, 32))) {
       window.count++;
       this.failures.set(ip, window);
-      renderConsent(res, client.clientName, csrf, true);
+      renderConsent(res, client.clientName, consent.clientId, consent.redirectUri, csrf, true);
       return;
     }
     this.failures.delete(ip);
@@ -438,7 +479,7 @@ export class OAuthServer implements IOAuthServer {
       throw new OAuthRequestError('unsupported_grant_type');
     }
     const client = this.authenticateClient(req, fields);
-    const now = Date.now();
+    const now = this.now();
     const requestedResource = this.requestedResource(fields);
     const requestedScope = optionalString(fields, 'scope');
     if (requestedScope && requestedScope !== SCOPE) throw new OAuthRequestError('invalid_scope');
@@ -461,8 +502,7 @@ export class OAuthServer implements IOAuthServer {
     } else {
       const refreshToken = requiredString(fields, 'refresh_token');
       const record = this.store.getTokenByRefreshHash(hash(refreshToken).toString('hex'));
-      if (!record || record.clientId !== client.clientId || record.revokedAt !== null
-        || record.refreshExpiresAt === null || record.refreshExpiresAt <= now) {
+      if (!record) {
         throw invalidGrant();
       }
       scope = record.scope;
@@ -482,7 +522,7 @@ export class OAuthServer implements IOAuthServer {
     };
     try {
       if (oldTokenId === undefined) this.store.createToken(newToken);
-      else this.store.rotateRefreshToken({ oldTokenId, newToken });
+      else this.store.rotateRefreshToken({ oldTokenId, newToken, nowMs: now, graceMs: this.options.refreshGraceMs });
     } catch (error) {
       if (error instanceof InvalidRefreshTokenError) throw invalidGrant();
       throw error;
@@ -502,6 +542,6 @@ export class OAuthServer implements IOAuthServer {
   }
 }
 
-export function createOAuthServer(options: { store: IOAuthStore; config: RemoteGatewayConfig }): OAuthServer {
-  return new OAuthServer(options.store, options.config);
+export function createOAuthServer(options: OAuthOptions & { store: IOAuthStore; config: RemoteGatewayConfig }): OAuthServer {
+  return new OAuthServer(options.store, options.config, options);
 }

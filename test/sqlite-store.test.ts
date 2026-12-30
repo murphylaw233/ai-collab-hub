@@ -18,7 +18,7 @@ function taskInput(id: string, overrides: Partial<CreateTaskInput> = {}): Create
     id,
     origin: 'antigravity',
     projectId: 'project-a',
-    mode: 'execute',
+    mode: 'precheck',
     prompt: 'Run the checks',
     promptHash: 'checks-hash',
     ...overrides,
@@ -355,3 +355,49 @@ test('creates a WAL database and preserves all records across connections and re
   }
 });
 
+
+test('exclusive execute index protects inserts and followups across connections', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'hub-exclusive-'));
+  const path = join(dir, 'tasks.db');
+  const first = createSqliteTaskStore(path);
+  const second = createSqliteTaskStore(path);
+  t.after(() => {
+    first.close();
+    second.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  first.reconcileOrphanedActiveTasks();
+  first.createTask(taskInput('one', { mode: 'execute' }));
+  second.reconcileOrphanedActiveTasks();
+  assert.equal(second.getTask('one')?.status, 'QUEUED');
+  for (const status of ['QUEUED', 'RUNNING', 'WAITING_APPROVAL'] as const) {
+    first.updateTask('one', { status });
+    assert.throws(() => second.createTask(taskInput('two', { mode: 'execute' })), /UNIQUE/);
+  }
+  second.createTask(taskInput('read'));
+  assert.throws(() => second.updateTask('read', { mode: 'execute', status: 'RUNNING' }), /UNIQUE/);
+  first.updateTask('one', { status: 'COMPLETED' });
+  second.createTask(taskInput('two', { mode: 'execute' }));
+});
+
+test('MAX(seq) reads past 5000 and retention only removes old terminal history', t => {
+  const store = memoryStore(t);
+  for (const id of ['old', 'recent', 'active']) {
+    store.createTask(taskInput(id));
+    assert.equal(store.getLatestEventSeq(id), 0);
+    store.appendEvent({ taskId: id, type: 'warning', payload: {} });
+    store.createApproval(approvalInput('a-' + id, id));
+    if (id !== 'active') {
+      store.cancelPendingApprovalsForTask(id);
+      store.updateTask(id, { status: 'FAILED', completedAt: id === 'old' ? 1 : Date.now() });
+    }
+  }
+  for (let i = 0; i < 5000; i++) store.appendEvent({ taskId: 'old', type: 'warning', payload: {} });
+  assert.equal(store.getLatestEventSeq('old'), 5001);
+  assert.deepEqual(store.pruneTerminalHistory(0), { deletedEvents: 0, deletedApprovals: 0 });
+  assert.deepEqual(store.pruneTerminalHistory(), { deletedEvents: 5001, deletedApprovals: 1 });
+  assert.equal(store.getLatestEventSeq('old'), 0);
+  assert.equal(store.getTask('old')?.status, 'FAILED');
+  assert.equal(store.getLatestEventSeq('recent'), 1);
+  assert.equal(store.getApproval('a-active')?.status, 'PENDING');
+});

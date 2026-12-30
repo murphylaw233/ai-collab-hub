@@ -370,7 +370,7 @@ export function createWorkbenchServer(options = {}) {
         if (err && !WINDOWS && managed === record) child.kill('SIGTERM');
       });
     } else if (!WINDOWS) child.kill('SIGTERM');
-    if (await exitedWithin(exited, 6000)) return;
+    if (await exitedWithin(exited, 10_000)) return;
     try { await killTree(child); } catch (err) { if (managed === record) throw err; }
     if (!(await exitedWithin(exited, 4000))) throw new Error('Hub process failed to exit');
   }
@@ -410,6 +410,7 @@ export function createWorkbenchServer(options = {}) {
   }
 
   async function stopHub(token) {
+    if (requireTokenEnabled()) token ||= expectedLocalToken();
     const record = managed;
     if (!record) {
       const before = await probe(token);

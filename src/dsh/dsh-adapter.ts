@@ -44,6 +44,8 @@ interface PendingAcpApproval {
 }
 
 interface ActiveDshTurn {
+  controller: AbortController;
+  completion?: Promise<void>;
   turnId: string;
   lastMessageId: string | null;
   lastMessageText: string;
@@ -413,6 +415,7 @@ export class DshAdapter implements IWorkerAdapter {
 
     const turnId = `dsh_turn_${randomUUID()}`;
     const turnState: ActiveDshTurn = {
+      controller: new AbortController(),
       turnId,
       lastMessageId: null,
       lastMessageText: '',
@@ -428,21 +431,20 @@ export class DshAdapter implements IWorkerAdapter {
     // ACP `session/prompt` resolves only when the full turn completes.
     // Dispatch it asynchronously (timeout=0; Hub's TaskManager enforces maxTaskDurationMs)
     // and emit normalized `turn_completed` upon resolution or failure.
-    void client
+    turnState.completion = client
       .request<Record<string, unknown>>(
         'session/prompt',
         {
           sessionId: input.threadId,
           prompt: [{ type: 'text', text: promptText }],
         },
-        0
+        0,
+        turnState.controller.signal
       )
       .then((res) => {
-        if (turnState.settled) return;
+        if (turnState.settled || this.activeTurns.get(input.threadId) !== turnState) return;
         turnState.settled = true;
-        if (this.activeTurns.get(input.threadId) === turnState) {
-          this.activeTurns.delete(input.threadId);
-        }
+        this.activeTurns.delete(input.threadId);
 
         const rec = asRecord(res);
         const stopReason = asString(rec.stopReason) ?? 'end_turn';
@@ -472,11 +474,9 @@ export class DshAdapter implements IWorkerAdapter {
         });
       })
       .catch((err) => {
-        if (turnState.settled) return;
+        if (turnState.settled || this.activeTurns.get(input.threadId) !== turnState) return;
         turnState.settled = true;
-        if (this.activeTurns.get(input.threadId) === turnState) {
-          this.activeTurns.delete(input.threadId);
-        }
+        this.activeTurns.delete(input.threadId);
         const message = err instanceof Error ? err.message : String(err);
         this.emitEvent({
           kind: 'turn_completed',
@@ -495,7 +495,11 @@ export class DshAdapter implements IWorkerAdapter {
     // ACP does not support mid-turn steering; TaskManager emits a warning and preserves partial output on hard timeout.
   }
 
-  async interruptTurn(threadId: string, _turnId: string): Promise<void> {
+  async interruptTurn(threadId: string, turnId: string): Promise<void> {
+    const active = this.activeTurns.get(threadId);
+    if (!active || active.turnId !== turnId) return;
+    active.settled = true;
+    this.activeTurns.delete(threadId);
     const bucket = this.sessionToBucket.get(threadId);
     if (!bucket) return;
     const client = this.clients.get(bucket);
@@ -524,7 +528,17 @@ export class DshAdapter implements IWorkerAdapter {
       }
     }
     if (!client?.isRunning()) return;
-    client.notify('session/cancel', { sessionId: threadId });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      client.notify('session/cancel', { sessionId: threadId });
+      await Promise.race([
+        active.completion,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 5_000); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      active.controller.abort();
+    }
   }
 
   trackApprovalRpcId(approvalId: string, rpcRequestId: string | number): void {

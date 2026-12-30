@@ -124,10 +124,11 @@ function utf8Prefix(buffer: Buffer, maxBytes: number): string {
 
 type WalkEntry = DirListResult['entries'][number] & { filename: string };
 
-async function* walk(directory: string, relativePath: string, depth: number, root?: string): AsyncGenerator<WalkEntry> {
+async function* walk(directory: string, relativePath: string, depth: number, root?: string, signal?: AbortSignal): AsyncGenerator<WalkEntry> {
   if (depth === 0) return;
 
   for await (const entry of await opendir(directory)) {
+    signal?.throwIfAborted();
     // Avoid following links during traversal, including junctions and directory cycles.
     if (entry.isSymbolicLink() || !validPathSegment(entry.name)) continue;
     const relative = relativePath === '.' ? entry.name : relativePath + '/' + entry.name;
@@ -139,7 +140,7 @@ async function* walk(directory: string, relativePath: string, depth: number, roo
     if (info.isDirectory()) {
       if (ignoredDirectories.has(entry.name.toLowerCase())) continue;
       yield { name: entry.name, relativePath: relative, kind: 'directory', sizeBytes: null, filename };
-      yield* walk(filename, relative, depth - 1, root);
+      yield* walk(filename, relative, depth - 1, root, signal);
     } else if (info.isFile() && info.nlink === 1) {
       yield { name: entry.name, relativePath: relative, kind: 'file', sizeBytes: info.size, filename };
     }
@@ -167,7 +168,7 @@ async function readSearchLines(filename: string, sizeBytes: number | undefined) 
   }
 }
 
-export async function* safeSearchFiles(sandbox: IFileSandbox, projectId: string, input: string) {
+export async function* safeSearchFiles(sandbox: IFileSandbox, projectId: string, input: string, signal?: AbortSignal) {
   const root = await realpath(sandbox.getProject(projectId).rootPath);
   const relative = normalizeRelative(input);
   const target = await sandbox.resolveSafePath(projectId, relative);
@@ -175,9 +176,10 @@ export async function* safeSearchFiles(sandbox: IFileSandbox, projectId: string,
   const canonical = projectRelative(root, target);
   if (skippedDirectory(relative) || skippedDirectory(canonical) || path.relative(path.resolve(root, relative), target)) return;
   const info = await lstat(target);
-  const entries = info.isDirectory() ? walk(target, canonical, Infinity, root)
+  const entries = info.isDirectory() ? walk(target, canonical, Infinity, root, signal)
     : [{ kind: 'file', relativePath: canonical, filename: target, sizeBytes: info.size }];
   for await (const entry of entries) {
+    signal?.throwIfAborted();
     if (entry.kind !== 'file' || entry.sizeBytes === null || entry.sizeBytes > maxSearchFileBytes) continue;
     const file = await sandbox.resolveSafePath(projectId, entry.relativePath);
     if (path.relative(entry.filename, file)) continue;
@@ -289,6 +291,8 @@ export class FileSandbox implements IFileSandbox {
     try {
       const opened = await file.stat();
       if (!opened.isFile() || opened.nlink !== 1) throw new Error('A regular, unlinked file is required');
+      const maxFileBytes = 10 * 1024 * 1024;
+      if (opened.size > maxFileBytes) throw new Error('File exceeds 10 MB read limit');
       const probe = Buffer.alloc(binaryProbeBytes);
       const { bytesRead } = await file.read(probe, 0, probe.length, 0);
       if (probe.subarray(0, bytesRead).includes(0)) throw new Error('Binary files cannot be read as text');
@@ -318,7 +322,7 @@ export class FileSandbox implements IFileSandbox {
         if (endsLine) totalLines++;
       }
 
-      const stream = file.createReadStream({ start: 0, autoClose: false }).setEncoding('utf8');
+      const stream = file.createReadStream({ start: 0, end: maxFileBytes - 1, autoClose: false }).setEncoding('utf8');
       for await (const rawChunk of stream as AsyncIterable<string>) {
         const chunk = previousCR && rawChunk.startsWith('\n') ? rawChunk.slice(1) : rawChunk;
         previousCR = rawChunk.endsWith('\r');

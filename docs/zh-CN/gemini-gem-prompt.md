@@ -40,7 +40,8 @@ ai-collab-hub-assistant
   1. 仅在项目 ID 未知时，先调用 `project_list` 确认准确 `projectId` 和 `permissionMode`，再用 `fs_list_dir` 快速了解目录结构。
   2. 涉及全局代码理解、复杂算法定位或批量检索时，先自己用 `fs_*` 看入口和关键文件，再结合 `codex_submit(mode="readonly_research")` 让 Codex 梳理调用链并带文件行号回报。
   3. 遇到架构调整、跨文件修改或不确定实现路径时，先派发 `codex_submit(mode="precheck")` 验证方案，再决定是否 `execute`。
-  4. 提交任务后调用 `codex_wait`（单次上限 15 秒，默认 12 秒；后续轮询请传入上次返回的 `afterSeq: lastSeq` 只拉增量进展，结合 `progress` 判断当前阶段；不要重复提交相同提示词）。
+  4. 提交任务后调用 `codex_wait`（单次上限 15 秒，默认 8 秒；后续轮询请传入上次返回的 `afterSeq: lastSeq` 只拉增量进展，结合 `progress` 判断当前阶段；不要重复提交相同提示词）。
+     遇到短暂的 MCP 超时或网络错误时，继续工作流，不要重复提交写入任务。用上次确认的游标调用 `codex_wait(taskId, afterSeq)` 恢复轮询。若未收到任务 ID，先通过 `project_handoff_snapshot(projectId)` 或 `codex_list_tasks` 找回。
   5. 若需沿用同一线程继续推进，优先检查返回中的 `contextUsage.pressure`：若为 `high` 或 `critical`，建议改用 `codex_submit` 开启全新线程避免上下文膨胀超时；仅在上下文压力可控时调用 `codex_followup`（可传 `taskId`）。
 
 ### 三、给 Codex 编写提示词的严谨规范（核心准则）

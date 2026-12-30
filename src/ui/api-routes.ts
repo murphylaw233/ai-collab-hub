@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { ProjectConfigSchema, removeProjectFromConfigFile, upsertProjectInConfigFile, validateProjectRootForRegistration } from '../config.js';
 import type { ApprovalDecision, AutoApproveScope, CollabMode, IFileSandbox, IOAuthServer, IOpsRunner, ITaskStore, TaskStatus, WorkerKind } from '../types.js';
-import { RemoteFastUpdateSchema } from '../config.js';
+import { RemoteFastUpdateSchema, TrustedSshConfigSchema } from '../config.js';
+import { computeProjectScriptSha256 } from '../policy/ssh-allowlist.js';
 import type { RemoteFastBridge } from '../mcp/remote-fast-bridge.js';
 import { ALLOWED_NPM_ACTIONS } from './ops-runner.js';
 import type { TaskManager } from '../orchestrator/task-manager.js';
@@ -128,6 +129,12 @@ const VALID_DECISIONS = new Set<ApprovalDecision>([
 ]);
 
 const collabModeSchema = z.enum(['codex_only', 'dsh_only', 'dual', 'remote_hybrid']);
+const sshUpdateSchema = z.strictObject({
+  enabled: z.boolean().optional(),
+  // A switch-only update must preserve existing rules and their SHA-256 pins.
+  rules: TrustedSshConfigSchema.shape.rules.removeDefault().optional(),
+  pinWrapperSha256: z.boolean().optional(),
+});
 const modeDescriptions: Record<CollabMode, [string, string]> = {
   codex_only: ['Codex only', 'Send new tasks to Codex.'],
   dsh_only: ['DSH only', 'Send new tasks to DSH.'],
@@ -189,6 +196,9 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
       const html = readFileSync(uiHtmlPath, 'utf8');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
+        'X-Frame-Options': 'DENY',
+        'Content-Security-Policy': "frame-ancestors 'none'",
+        'Referrer-Policy': 'no-referrer',
         'Cache-Control': 'no-store',
       });
       res.end(html);
@@ -219,7 +229,7 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
 
     const workerAction = /^\/api\/workers\/([^/]+)\/([^/]+)$/.exec(pathname);
     const projectRemoval = /^\/api\/projects\/([^/]+)$/.exec(pathname);
-    const workbenchRequest = (pathname === '/api/remote-fast' && (method === 'GET' || method === 'POST'))
+    const workbenchRequest = (['/api/remote-fast', '/api/ssh-allowlist'].includes(pathname) && (method === 'GET' || method === 'POST'))
       || (method === 'GET' && ['/api/collab-mode', '/api/division-policy', '/api/env', '/api/pstack'].includes(pathname))
       || (method === 'POST' && (workerAction || ['/api/collab-mode', '/api/division-policy', '/api/projects', '/api/tasks', '/api/ops/npm'].includes(pathname)))
       || (method === 'DELETE' && projectRemoval);
@@ -237,7 +247,35 @@ export function createUiApiHandler(options: UiApiRoutesOptions) {
           writeJson(res, 200, { pstack: options.pstackRegistry?.getSummary() ?? { available: false } });
           return true;
         }
-        if (pathname === '/api/remote-fast') {
+        if (pathname === '/api/ssh-allowlist') {
+          if (method === 'GET') {
+            writeJson(res, 200, { trustedSsh: taskManager.getTrustedSshConfig(), projects: sandbox.listProjects() });
+            return true;
+          }
+          errorStatus = 400;
+          const { pinWrapperSha256, ...update } = sshUpdateSchema.parse(await readJsonBody(req));
+          const current = taskManager.getTrustedSshConfig();
+          const next = TrustedSshConfigSchema.parse({ ...current, ...update });
+          for (const rule of next.rules) {
+            if (update.rules || pinWrapperSha256) {
+              for (const id of rule.projectIds) sandbox.getProject(id);
+            }
+            if (pinWrapperSha256 && rule.allowedWrapperScripts?.length) {
+              const pins: Record<string, string> = {};
+              for (const path of rule.allowedWrapperScripts) {
+                pins[path] = await computeProjectScriptSha256(sandbox, rule.projectIds[0], path);
+              }
+              rule.allowedWrapperSha256 = pins;
+            }
+          }
+          if (JSON.stringify(current) !== JSON.stringify(taskManager.getTrustedSshConfig())) {
+            writeJson(res, 409, { error: 'SSH rules changed during validation. Reload the rules.' });
+            return true;
+          }
+          errorStatus = 500;
+          const trustedSsh = taskManager.setTrustedSshConfig(next, configPath, actor);
+          writeJson(res, 200, { ok: true, trustedSsh });
+        } else if (pathname === '/api/remote-fast') {
           const bridge = options.remoteFastBridge;
           if (!bridge) throw new Error('Remote fast unavailable');
           if (method === 'GET') {

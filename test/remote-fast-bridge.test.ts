@@ -92,6 +92,21 @@ test('sandbox search excludes credentials, links and parent Git data, validates 
   t.after(async () => { await client.close(); await bridge.close(); store.close(); });
   const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: { projectId: 'p', ...args } });
   const batch = (query: object) => call('fast_batch_search', { queries: [query] });
+  const originalResolve = sandbox.resolveSafePath.bind(sandbox);
+  let active = 0;
+  let peak = 0;
+  sandbox.resolveSafePath = async (id, path) => {
+    peak = Math.max(peak, ++active);
+    try { return await originalResolve(id, path); }
+    finally { active--; }
+  };
+  const bounded = await call('fast_batch_search', {
+    queries: Array.from({ length: 12 }, () => ({ type: 'text', path: 'src/ok.ts', pattern: 'marker' })),
+  });
+  sandbox.resolveSafePath = originalResolve;
+  assert.ok(!bounded.isError);
+  assert.ok(peak > 0 && peak <= 4);
+  assert.match(JSON.stringify(bounded), /#12/);
   const result = await batch({ type: 'text', path: '.', pattern: 'marker' });
   assert.match(JSON.stringify(result), /marker public/);
   assert.doesNotMatch(JSON.stringify(result), /SECRET|credentials\.json|\.env|outside\.txt/);
@@ -122,6 +137,9 @@ test('sandbox search excludes credentials, links and parent Git data, validates 
   assert.deepEqual(calls[0], { name: 'quick_outline', cwd: await realpath(root), paths: ['src/ok.ts'], maxChars: 8500 });
   assert.deepEqual(calls[1].lineRanges, ['src/ok.ts:1-2']);
   assert.ok(store.listAuditLogs().length >= 50);
+  bridge.shouldExpose = async () => { await bridge.close(); return true; };
+  assert.equal((await call('fast_quick_outline', { paths: ['src/ok.ts'] })).isError, true);
+  assert.equal(calls.length, 2);
 });
 
 test('loopback API persists partial settings and dynamically gates audited remote MCP tools', async t => {
@@ -129,13 +147,34 @@ test('loopback API persists partial settings and dynamically gates audited remot
   await writeFile(join(root, 'notes.txt'), 'find_this');
   config.port = config.remote.port = 0;
   config.remote.enabled = true;
+  config.remote.publicBaseUrl = 'https://hub.example.test';
+  const verified = { tokenId: 't', clientId: 'c', scope: 'other mcp:tools', resource: 'https://hub.example.test/mcp/remote',
+    expiresAt: Date.now() + 60_000 };
   const hub = createHubServer({ config, store, requireUiToken: false, oauthServer: {
-    verifyAccessToken: auth => auth === 'Bearer test' ? { tokenId: 't', clientId: 'c', scope: '', resource: null, expiresAt: Date.now() + 10000 } : null,
-    buildWwwAuthenticateHeader: () => 'Bearer', handleHttpRequest: async () => false,
+    verifyAccessToken: auth => auth === 'Bearer test' ? verified : null,
+    buildWwwAuthenticateHeader: () => 'Bearer', handleHttpRequest: async () => { throw new Error('private test detail'); },
     countActiveTokens: () => 0, revokeAllTokens: () => 0, close() {},
   } });
   await hub.start();
   t.after(() => hub.stop());
+  assert.equal(hub.remoteServer!.keepAliveTimeout, 65_000);
+  assert.equal(hub.remoteServer!.headersTimeout, 70_000);
+  assert.equal(hub.remoteServer!.requestTimeout, 90_000);
+  const ui = await fetch(hub.url + '/ui');
+  assert.equal(ui.headers.get('x-frame-options'), 'DENY');
+  assert.equal(ui.headers.get('content-security-policy'), "frame-ancestors 'none'");
+  assert.equal(ui.headers.get('referrer-policy'), 'no-referrer');
+  const fallback = await fetch(hub.remoteUrl + '/failure');
+  assert.equal(fallback.status, 500);
+  assert.deepEqual(await fallback.json(), { error: 'Internal server error' });
+  const cleanup = () => fetch(hub.remoteMcpUrl!, { method: 'DELETE', headers: { Authorization: 'Bearer test' } });
+  verified.scope = 'mcp:tools-extra';
+  assert.equal((await cleanup()).status, 401);
+  verified.scope = 'other mcp:tools';
+  verified.resource += '/other';
+  assert.equal((await cleanup()).status, 401);
+  verified.resource = 'https://hub.example.test/mcp/remote';
+  assert.equal((await cleanup()).status, 204);
   const url = hub.url + '/api/remote-fast';
   const headers = { 'X-Requested-With': 'ai-collab-hub-ui', 'Content-Type': 'application/json' };
   const post = (body: object) => fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });

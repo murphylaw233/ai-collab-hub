@@ -11,7 +11,7 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, parse, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import type { HubConfig, ProjectConfig } from './types.js';
+import type { HubConfig, ProjectConfig, TrustedSshConfig } from './types.js';
 
 export const ProjectConfigSchema = z.object({
   id: z
@@ -26,7 +26,42 @@ export const ProjectConfigSchema = z.object({
   description: z.string().optional(),
 });
 
+export const TrustedScriptPathSchema = z.string()
+  .transform(value => value.replaceAll('\\', '/').replace(/^(?:\.\/)+/, ''))
+  .refine(value => value.split('/').every(part =>
+    /^[\p{L}\p{N}_. -]+$/u.test(part) && !/[. ]$/.test(part) && !part.startsWith(' ')
+    && !/^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(part)
+  ) && !value.startsWith('-'), 'Expected a project-relative wrapper path without traversal');
+
+const trustedHost = z.string().trim().toLowerCase().refine(value => {
+  const match = /^(?:[a-z0-9_][a-z0-9_.-]*@)?[a-z0-9_][a-z0-9_.-]*(?::([1-9]\d{0,4}))?$/.exec(value);
+  return !!match && (!match[1] || Number(match[1]) <= 65535);
+}, 'Expected [user@]host[:port]');
+
+const trustedSshRule = z.strictObject({
+  id: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  label: z.string().trim().min(1),
+  enabled: z.boolean(),
+  projectIds: z.array(ProjectConfigSchema.shape.id).nonempty(),
+  allowRemoteOrigin: z.boolean().default(false),
+  allowedHosts: z.array(trustedHost).default([]),
+  allowedWrapperScripts: z.array(TrustedScriptPathSchema).optional(),
+  allowedWrapperSha256: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/)).optional(),
+}).refine(rule => rule.allowedHosts.length || rule.allowedWrapperScripts?.length,
+  'At least one SSH host or wrapper script is required')
+  .refine(rule => Object.keys(rule.allowedWrapperSha256 ?? {}).every(key => rule.allowedWrapperScripts?.includes(key)),
+    'SHA-256 keys must match normalized wrapper paths');
+
+export const TrustedSshConfigSchema = z.strictObject({
+  enabled: z.boolean().default(false),
+  rules: z.array(trustedSshRule).default([]),
+}).refine(({ rules }) => new Set(rules.map(rule => rule.id)).size === rules.length, 'Duplicate SSH rule id');
+
 const CodexConfigSchema = z.object({
+  requestTimeoutMs: z.number().int().positive().default(30_000),
+  threadStartTimeoutMs: z.number().int().positive().default(60_000),
+  configOverrides: z.array(z.string().regex(/^[^=\r\n]+=[^\r\n]+$/)).optional(),
+  toolOutputTokenLimit: z.number().int().positive().optional(),
   binPath: z.string().trim().min(1).optional(),
   transport: z.enum(['stdio', 'ws']).default('ws'),
   wsPort: z.number().int().min(0).max(65535).default(0),
@@ -51,6 +86,8 @@ const DshConfigSchema = z.object({
 
 const GuardrailsConfigSchema = z.object({
   idempotencyCooldownMs: z.number().int().min(0).default(60_000),
+  maxIdleDurationMs: z.number().int().positive().default(300_000),
+  retentionDays: z.number().int().nonnegative().default(14),
   maxTaskDurationMs: z.number().int().min(5_000).default(600_000),
   maxFollowupTurns: z.number().int().min(1).max(50).default(6),
   maxConsecutiveErrors: z.number().int().min(1).max(20).default(3),
@@ -114,6 +151,7 @@ const RawHubConfigSchema = z
     localToken: z.string().trim().min(8).optional(),
     dbPath: z.string().trim().min(1).default('data/hub.sqlite'),
     projects: z.array(ProjectConfigSchema).default([]),
+    trustedSsh: TrustedSshConfigSchema.default(() => ({ enabled: false, rules: [] })),
     pstack: z.object({
       enabled: z.boolean().default(true),
       rootPath: z.string().trim().min(1).optional(),
@@ -269,6 +307,8 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     },
     codex: {
       ...fileCodex,
+      ...(env.CODEX_REQUEST_TIMEOUT_MS ? { requestTimeoutMs: parseIntEnv(env.CODEX_REQUEST_TIMEOUT_MS, 'CODEX_REQUEST_TIMEOUT_MS') } : {}),
+      ...(env.CODEX_THREAD_START_TIMEOUT_MS ? { threadStartTimeoutMs: parseIntEnv(env.CODEX_THREAD_START_TIMEOUT_MS, 'CODEX_THREAD_START_TIMEOUT_MS') } : {}),
       ...(env.CODEX_BIN ? { binPath: env.CODEX_BIN } : {}),
       ...(env.CODEX_TRANSPORT ? { transport: env.CODEX_TRANSPORT } : {}),
       ...(parseIntEnv(env.CODEX_WS_PORT, 'CODEX_WS_PORT') !== undefined
@@ -332,6 +372,7 @@ export function loadHubConfig(options: LoadHubConfigOptions = {}): HubConfig {
     configPath: loadedConfigPath,
     dbPath: resolvedDbPath,
     projects: resolvedProjects,
+    trustedSsh: validated.trustedSsh,
     pstack: {
       ...validated.pstack,
       rootPath: validated.pstack.rootPath ? resolve(baseDir, validated.pstack.rootPath) : defaultPstackRoot(),
@@ -427,6 +468,17 @@ export function updateRemoteFastInConfigFile(configPath: string, update: z.infer
     if (conflictProbeUrl) raw.remote.fastConflictProbeUrl = conflictProbeUrl;
     else delete raw.remote.fastConflictProbeUrl;
   }
+  writeConfigAtomically(configPath, raw);
+}
+
+export function updateTrustedSshInConfigFile(configPath: string, nextConfig: TrustedSshConfig): void {
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid hub configuration');
+  raw.trustedSsh = TrustedSshConfigSchema.parse(nextConfig);
+  writeConfigAtomically(configPath, raw);
+}
+
+function writeConfigAtomically(configPath: string, raw: Record<string, unknown>): void {
   const tmp = configPath + '.' + randomBytes(12).toString('hex') + '.tmp';
   writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   renameSync(tmp, configPath);

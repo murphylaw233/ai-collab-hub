@@ -38,6 +38,8 @@ const SCHEMA = `
     client_id TEXT NOT NULL REFERENCES oauth_clients (client_id),
     scope TEXT NOT NULL,
     resource TEXT,
+    family_id TEXT NOT NULL,
+    rotated_at INTEGER,
     access_token_hash TEXT NOT NULL UNIQUE CHECK (
       length(access_token_hash) = 64 AND length(CAST(access_token_hash AS BLOB)) = 64
         AND access_token_hash NOT GLOB '*[^0-9a-f]*'
@@ -62,7 +64,7 @@ const CLIENT_COLUMNS = `
   is_static AS isStatic, created_at AS createdAt
 `;
 const TOKEN_COLUMNS = `
-  id, client_id AS clientId, scope, resource, access_token_hash AS accessTokenHash,
+  id, family_id AS familyId, rotated_at AS rotatedAt, client_id AS clientId, scope, resource, access_token_hash AS accessTokenHash,
   refresh_token_hash AS refreshTokenHash, access_expires_at AS accessExpiresAt,
   refresh_expires_at AS refreshExpiresAt, revoked_at AS revokedAt, created_at AS createdAt
 `;
@@ -105,6 +107,15 @@ export class SqliteOAuthStore implements IOAuthStore {
       this.db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
       if (dbPath !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL;');
       this.db.exec(SCHEMA);
+      this.db.exec('BEGIN IMMEDIATE');
+      const columns = new Set(this.db.prepare('PRAGMA table_info(oauth_tokens)').all().map(row => row.name));
+      if (!columns.has('family_id')) this.db.exec('ALTER TABLE oauth_tokens ADD COLUMN family_id TEXT');
+      if (!columns.has('rotated_at')) this.db.exec('ALTER TABLE oauth_tokens ADD COLUMN rotated_at INTEGER');
+      this.db.exec(`
+        UPDATE oauth_tokens SET family_id = id WHERE family_id IS NULL;
+        CREATE INDEX IF NOT EXISTS oauth_tokens_family_idx ON oauth_tokens (family_id, rotated_at, revoked_at);
+        COMMIT;
+      `);
     } catch (error) {
       this.db.close();
       throw error;
@@ -167,17 +178,17 @@ export class SqliteOAuthStore implements IOAuthStore {
     return this.insertToken(record, Date.now());
   }
 
-  private insertToken(record: NewToken, now: number): OAuthTokenRecord {
+  private insertToken(record: NewToken, now: number, familyId = record.id): OAuthTokenRecord {
     const row = this.db.prepare(`
       INSERT INTO oauth_tokens (
         id, client_id, scope, resource, access_token_hash, refresh_token_hash,
-        access_expires_at, refresh_expires_at, created_at
+        access_expires_at, refresh_expires_at, created_at, family_id
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       RETURNING ${TOKEN_COLUMNS}
     `).get(
       record.id, record.clientId, record.scope, record.resource, record.accessTokenHash, record.refreshTokenHash,
-      record.accessExpiresAt, record.refreshExpiresAt, now,
+      record.accessExpiresAt, record.refreshExpiresAt, now, familyId,
     );
     return row as unknown as OAuthTokenRecord;
   }
@@ -194,17 +205,28 @@ export class SqliteOAuthStore implements IOAuthStore {
     return row ? row as unknown as OAuthTokenRecord : null;
   }
 
-  rotateRefreshToken({ oldTokenId, newToken }: Parameters<IOAuthStore['rotateRefreshToken']>[0]): OAuthTokenRecord {
+  rotateRefreshToken(params: Parameters<IOAuthStore['rotateRefreshToken']>[0]): OAuthTokenRecord {
+    const { oldTokenId, newToken, nowMs: now = Date.now(), graceMs = 30_000 } = params;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const now = Date.now();
-      const { changes } = this.db.prepare(`
-        UPDATE oauth_tokens SET revoked_at = ?
-        WHERE id = ? AND client_id = ? AND revoked_at IS NULL
-          AND refresh_token_hash IS NOT NULL AND refresh_expires_at > ?
-      `).run(now, oldTokenId, newToken.clientId, now);
-      if (!changes) throw new InvalidRefreshTokenError('Refresh token is inactive');
-      const token = this.insertToken(newToken, now);
+      const old = this.db.prepare(`SELECT ${TOKEN_COLUMNS} FROM oauth_tokens WHERE id = ?`)
+        .get(oldTokenId) as unknown as OAuthTokenRecord | undefined;
+      if (!old || !old.refreshTokenHash) throw new InvalidRefreshTokenError('Unknown refresh token');
+      // Keep the original rotation time fixed across retries. Commit replay revocation even on rejection.
+      if (old.rotatedAt !== null && (old.clientId !== newToken.clientId || old.revokedAt !== null
+        || now < old.rotatedAt || now - old.rotatedAt > graceMs)) {
+        this.revokeFamily(old.familyId, now);
+        this.db.exec('COMMIT');
+        throw new InvalidRefreshTokenError('Refresh token replay');
+      }
+      if (old.clientId !== newToken.clientId || old.revokedAt !== null
+        || old.refreshExpiresAt === null || old.refreshExpiresAt <= now) {
+        throw new InvalidRefreshTokenError('Refresh token is inactive');
+      }
+      if (old.rotatedAt === null) {
+        this.db.prepare('UPDATE oauth_tokens SET rotated_at = ? WHERE id = ?').run(now, oldTokenId);
+      }
+      const token = this.insertToken(newToken, now, old.familyId);
       this.db.exec('COMMIT');
       return token;
     } catch (error) {
@@ -213,12 +235,14 @@ export class SqliteOAuthStore implements IOAuthStore {
     }
   }
 
+  private revokeFamily(familyId: string, now: number): boolean {
+    return this.db.prepare('UPDATE oauth_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL')
+      .run(now, familyId).changes > 0;
+  }
+
   revokeTokenByHash(tokenHash: string): boolean {
-    const { changes } = this.db.prepare(`
-      UPDATE oauth_tokens SET revoked_at = ?
-      WHERE (access_token_hash = ? OR refresh_token_hash = ?) AND revoked_at IS NULL
-    `).run(Date.now(), tokenHash, tokenHash);
-    return Number(changes) > 0;
+    const token = this.getTokenByAccessHash(tokenHash) ?? this.getTokenByRefreshHash(tokenHash);
+    return token ? this.revokeFamily(token.familyId, Date.now()) : false;
   }
 
   revokeAllTokens(): number {
@@ -228,7 +252,7 @@ export class SqliteOAuthStore implements IOAuthStore {
 
   countActiveTokens(nowMs = Date.now()): number {
     const row = this.db.prepare(`
-      SELECT COUNT(*) AS count FROM oauth_tokens WHERE revoked_at IS NULL AND access_expires_at > ?
+      SELECT COUNT(*) AS count FROM oauth_tokens WHERE revoked_at IS NULL AND rotated_at IS NULL AND access_expires_at > ?
     `).get(nowMs);
     return Number(row!.count);
   }
@@ -238,7 +262,12 @@ export class SqliteOAuthStore implements IOAuthStore {
     const tokens = this.db.prepare(`
       DELETE FROM oauth_tokens
       WHERE access_expires_at <= ? AND (refresh_expires_at IS NULL OR refresh_expires_at <= ?)
-    `).run(nowMs, nowMs);
+        AND (rotated_at IS NULL OR NOT EXISTS (
+          SELECT 1 FROM oauth_tokens AS child WHERE child.family_id = oauth_tokens.family_id
+            AND child.revoked_at IS NULL AND child.rotated_at IS NULL
+            AND (child.access_expires_at > ? OR child.refresh_expires_at > ?)
+        ))
+    `).run(nowMs, nowMs, nowMs, nowMs);
     return Number(codes.changes) + Number(tokens.changes);
   }
 }

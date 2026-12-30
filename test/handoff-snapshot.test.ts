@@ -43,7 +43,7 @@ test('local and remote handoff snapshots are compact, scoped, audited and read-o
     oauthServer: {
       handleHttpRequest: async () => false,
       verifyAccessToken: header => header === 'Bearer remote-test'
-        ? { tokenId: 'test', clientId: 'test', scope: 'mcp', resource: null, expiresAt: Date.now() + 60000 } : null,
+        ? { tokenId: 'test', clientId: 'test', scope: 'mcp:tools', resource: null, expiresAt: Date.now() + 60000 } : null,
       buildWwwAuthenticateHeader: () => 'Bearer', revokeAllTokens: () => 0, countActiveTokens: () => 1, close() {},
     },
   });

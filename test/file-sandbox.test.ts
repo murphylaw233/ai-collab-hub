@@ -153,6 +153,12 @@ test('lists project-relative paths with directory depth and entry limits', async
   assert.deepEqual((await sandbox.searchFiles('test', 'ignored')).matches, []);
 });
 
+test('rejects files larger than 10 MB before binary probing or streaming', async t => {
+  const { sandbox, put } = fixture(t);
+  put('oversize.txt', Buffer.alloc(10 * 1024 * 1024 + 1));
+  await assert.rejects(sandbox.readLines('test', 'oversize.txt', 1, 1), /10 MB/);
+});
+
 test('reads one-based line ranges and truncates on UTF-8 boundaries', async (t) => {
   const { sandbox, put } = fixture(t);
   put('lines.txt', 'one\r\né中\r\nthree\n');
@@ -223,7 +229,10 @@ function git(cwd: string, ...args: string[]) {
 }
 
 test('returns an empty Git result for a non-repository', async (t) => {
-  const { sandbox } = fixture(t);
+  const { sandbox, root } = fixture(t);
+  // A bare parent bounds discovery when TEMP is itself in a worktree.
+  // The project directory remains empty and outside any Git worktree.
+  execFileSync('git', ['init', '--bare', '--quiet', path.dirname(root)]);
   assert.deepEqual(await sandbox.gitStatusAndDiff('test'), {
     projectId: 'test',
     isGitRepo: false,

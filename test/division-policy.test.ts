@@ -220,3 +220,17 @@ test('worker admission and follow-ups use the active policy, with directives in 
     }
   }
 });
+
+test('setup merges only the last complete policy and stays idempotent', async () => {
+  const script = '../scripts/setup-local.mjs';
+  const { mergeAgents } = await import(script);
+  const begin = '<!-- BEGIN HUB-DIVISION-POLICY -->';
+  const end = '<!-- END HUB-DIVISION-POLICY -->';
+  const old = [begin, 'old', end].join('\n');
+  const live = [begin, 'live', end].join('\n');
+  const source = 'rules\r\n' + old + '\r\n';
+  const merged = mergeAgents(source, [old, begin, live, begin].join('\n'));
+  assert.equal(merged, 'rules\r\n\r\n' + live.replaceAll('\n', '\r\n') + '\r\n');
+  assert.equal(mergeAgents(source, merged), merged);
+  assert.equal(mergeAgents(source, ''), 'rules\r\n');
+});

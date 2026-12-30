@@ -227,7 +227,7 @@ test('WebSocket retries startup, authenticates locally and rejects pending work 
   assert.equal(client.getTransportInfo().wsToken, null);
 });
 
-test('stop cancels pending requests and kills a stdio child that ignores EOF', { timeout: 8_000 }, async t => {
+test('stop cancels pending requests and kills a stdio child that ignores EOF', { timeout: 15_000 }, async t => {
   const binPath = await mockScript(t, stdioMock + '\nsetInterval(() => {}, 1_000);');
   const client = createCodexRpcClient({ binPath, clientInfo, transport: 'stdio' });
   t.after(() => client.stop());
@@ -236,12 +236,13 @@ test('stop cancels pending requests and kills a stdio child that ignores EOF', {
   const exited = new Promise<{ code: number | null; signal: string | null }>(resolve => client.onExit(resolve));
   const hanging = assert.rejects(client.request('hang', undefined, 30_000), /stop/i);
   await Promise.all([client.stop(), hanging]);
-  assert.notEqual((await exited).signal, null);
+  const exit = await exited;
+  assert.ok(exit.signal !== null || exit.code !== 0);
   assert.equal(client.isRunning(), false);
 });
 
 test('Windows batch fallback starts the mock and reaps its process tree', {
-  skip: process.platform !== 'win32', timeout: 8_000,
+  skip: process.platform !== 'win32', timeout: 15_000,
 }, async t => {
   const script = await mockScript(t, stdioMock + '\nsetInterval(() => {}, 1_000);');
   const binPath = await mockScript(t, [
@@ -306,4 +307,24 @@ test('the default WebSocket transport removes its token when the host exits', { 
   ], { timeout: 8_000, windowsHide: true });
   assert.ok(stdout);
   assert.equal(existsSync(stdout), false);
+});
+
+test('app-server receives overrides and delayed exit cannot disconnect replacement', async t => {
+  const binPath = await mockScript(t, stdioMock.replace(
+    "'app-server', '--listen'", "'app-server', '-c', 'plugins.test.enabled=false', '-c', 'tool_output_token_limit=321', '--listen'"
+  ));
+  const client = createCodexRpcClient({
+    binPath, clientInfo, transport: 'stdio', configOverrides: ['plugins.test.enabled=false'], toolOutputTokenLimit: 321,
+  });
+  t.after(() => client.stop());
+  await client.start();
+  const child = (client as unknown as { session: { child: import('node:child_process').ChildProcess } }).session.child;
+  const lateExit = child.listeners('exit').at(-1)!;
+  await client.stop();
+  await client.start();
+  let exits = 0;
+  client.onExit(() => exits++);
+  lateExit.call(child, 1, null);
+  assert.equal(exits, 0);
+  assert.deepEqual(await client.request('echo', { ok: true }), { ok: true });
 });

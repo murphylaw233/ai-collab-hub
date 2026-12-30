@@ -68,6 +68,9 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     options.rpcClient ??
     createCodexRpcClient({
       binPath: config.codex.binPath,
+      requestTimeoutMs: config.codex.requestTimeoutMs,
+      configOverrides: config.codex.configOverrides,
+      toolOutputTokenLimit: config.codex.toolOutputTokenLimit,
       transport: config.codex.transport,
       wsPort: config.codex.wsPort,
     });
@@ -181,6 +184,9 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
       pstackRegistry,
       remoteFastBridge,
       oauthServer,
+      resourceUrl: config.remote.publicBaseUrl
+        ? new URL(config.remote.publicBaseUrl).href.replace(/\/+$/, '') + '/mcp/remote'
+        : undefined,
       taskManager,
       sandbox,
       store,
@@ -209,16 +215,17 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
         res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: 'Not found' }));
       } catch (err) {
-        if (!res.headersSent) {
+        console.error('[remote-gw] request failed', err);
+        if (!res.headersSent && !res.destroyed) {
           res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-          res.end(
-            JSON.stringify({
-              error: err instanceof Error ? err.message : 'Internal server error',
-            })
-          );
-        }
+          res.end(JSON.stringify({ error: 'Internal server error' }));
+        } else if (!res.writableEnded) res.destroy();
       }
     });
+    remoteServer.keepAliveTimeout = 65_000;
+    remoteServer.headersTimeout = 70_000;
+    remoteServer.requestTimeout = 90_000;
+    remoteServer.on('connection', socket => socket.setKeepAlive(true, 15_000));
   }
 
   let started = false;
@@ -228,7 +235,9 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
     server,
     remoteServer,
     oauthServer,
-    config,
+    get config() {
+      return { ...config, trustedSsh: taskManager.getTrustedSshConfig() };
+    },
     get url() {
       return baseUrl();
     },
@@ -287,8 +296,10 @@ export function createHubServer(options: CreateHubServerOptions = {}): HubServer
           remoteServer.closeAllConnections?.();
         });
       }
-      await remoteFastBridge.close();
-      await taskManager.shutdown();
+      const results = await Promise.allSettled([remoteFastBridge.close(), taskManager.shutdown()]);
+      for (const result of results) {
+        if (result.status === 'rejected') console.error('[hub] shutdown failed', result.reason);
+      }
       oauthServer?.close();
     },
   };

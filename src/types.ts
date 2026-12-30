@@ -76,6 +76,10 @@ export interface ProjectSummary {
 export type CodexTransportMode = 'stdio' | 'ws';
 
 export interface CodexRuntimeConfig {
+  requestTimeoutMs?: number;
+  threadStartTimeoutMs?: number;
+  configOverrides?: string[];
+  toolOutputTokenLimit?: number;
   binPath?: string;
   transport: CodexTransportMode;
   wsPort: number;
@@ -99,6 +103,8 @@ export interface DshRuntimeConfig {
 export interface GuardrailConfig {
   idempotencyCooldownMs: number;
   maxTaskDurationMs: number;
+  maxIdleDurationMs?: number;
+  retentionDays?: number;
   maxFollowupTurns: number;
   maxConsecutiveErrors: number;
   maxCommandOutputBytes: number;
@@ -146,7 +152,24 @@ export interface PstackConfig {
   maxInjectedBytes: number;
 }
 
+export interface TrustedSshRule {
+  id: string;
+  label: string;
+  enabled: boolean;
+  projectIds: string[];
+  allowRemoteOrigin: boolean;
+  allowedHosts: string[];
+  allowedWrapperScripts?: string[];
+  allowedWrapperSha256?: Record<string, string>;
+}
+
+export interface TrustedSshConfig {
+  enabled: boolean;
+  rules: TrustedSshRule[];
+}
+
 export interface HubConfig {
+  trustedSsh?: TrustedSshConfig;
   pstack?: PstackConfig;
   host: string;
   port: number;
@@ -417,6 +440,10 @@ export interface ListTasksFilter {
 
 export interface ITaskStore {
   close(): void;
+  reconcileOrphanedActiveTasks(): void;
+  getLatestEventSeq(taskId: string): number;
+  pruneTerminalHistory(retentionDays?: number): { deletedEvents: number; deletedApprovals: number };
+  findActiveDuplicate(projectId: string, worker: WorkerKind, mode: TaskMode, promptHash: string): TaskRecord | null;
   createTask(input: CreateTaskInput): TaskRecord;
   getTask(taskId: string): TaskRecord | null;
   listTasks(filter?: ListTasksFilter): TaskRecord[];
@@ -433,6 +460,7 @@ export interface ITaskStore {
     patch: Partial<
       Pick<
         TaskRecord,
+        | 'mode'
         | 'status'
         | 'threadId'
         | 'activeTurnId'
@@ -584,6 +612,8 @@ export interface CodexTransportInfo {
 }
 
 export interface CodexRpcClientOptions {
+  configOverrides?: string[];
+  toolOutputTokenLimit?: number;
   binPath?: string;
   cwd?: string;
   transport: CodexTransportMode;
@@ -602,7 +632,7 @@ export interface ICodexRpcClient {
   stop(): Promise<void>;
   isRunning(): boolean;
   getTransportInfo(): CodexTransportInfo;
-  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T>;
+  request<T = unknown>(method: string, params?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T>;
   notify(method: string, params?: unknown): void;
   respondToServerRequest(id: string | number, result: unknown): void;
   rejectServerRequest(id: string | number, code: number, message: string): void;
@@ -637,6 +667,8 @@ export interface OAuthAuthCodeRecord {
 }
 
 export interface OAuthTokenRecord {
+  familyId: string;
+  rotatedAt: number | null;
   id: string;
   clientId: string;
   scope: string;
@@ -649,18 +681,22 @@ export interface OAuthTokenRecord {
   createdAt: number;
 }
 
+type NewOAuthToken = Omit<OAuthTokenRecord, 'familyId' | 'rotatedAt' | 'revokedAt' | 'createdAt'>;
+
 export interface IOAuthStore {
   close(): void;
   upsertClient(client: Omit<OAuthClientRecord, 'createdAt'>): OAuthClientRecord;
   getClient(clientId: string): OAuthClientRecord | null;
   createAuthCode(record: Omit<OAuthAuthCodeRecord, 'usedAt' | 'createdAt'>): OAuthAuthCodeRecord;
   consumeAuthCode(codeHash: string, nowMs?: number): OAuthAuthCodeRecord | null;
-  createToken(record: Omit<OAuthTokenRecord, 'revokedAt' | 'createdAt'>): OAuthTokenRecord;
+  createToken(record: NewOAuthToken): OAuthTokenRecord;
   getTokenByAccessHash(accessTokenHash: string): OAuthTokenRecord | null;
   getTokenByRefreshHash(refreshTokenHash: string): OAuthTokenRecord | null;
   rotateRefreshToken(params: {
     oldTokenId: string;
-    newToken: Omit<OAuthTokenRecord, 'revokedAt' | 'createdAt'>;
+    newToken: NewOAuthToken;
+    nowMs?: number;
+    graceMs?: number;
   }): OAuthTokenRecord;
   revokeTokenByHash(tokenHash: string): boolean;
   revokeAllTokens(): number;
@@ -677,6 +713,7 @@ export interface VerifiedAccessToken {
 }
 
 export interface IOAuthServer {
+  readonly resource?: string;
   handleHttpRequest(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean>;
   verifyAccessToken(authHeader: string | undefined): VerifiedAccessToken | null;
   buildWwwAuthenticateHeader(): string;
